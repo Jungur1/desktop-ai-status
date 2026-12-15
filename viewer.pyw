@@ -2200,7 +2200,9 @@ class WatcherViewerApp:
                 err = exc
 
             with self._scan_lock:
-                self._pending_result = (now, snaps, runs, err, is_manual)
+                prev = self._pending_result
+                keep_manual = is_manual or (prev[4] if prev else False)
+                self._pending_result = (now, snaps, runs, err, keep_manual)
                 self._scan_in_flight = False
                 again_manual = self._scan_pending_manual
                 again_force = self._scan_pending_force_inbox
@@ -2225,7 +2227,7 @@ class WatcherViewerApp:
             if res is None:
                 return
             now, snaps, runs, err, was_manual = res
-            if self._manual_refreshing and was_manual:
+            if self._manual_refreshing:
                 elapsed_ms = int((time.monotonic() - self._manual_refresh_started) * 1000)
                 if elapsed_ms < MIN_MANUAL_REFRESH_MS:
                     remain = max(20, MIN_MANUAL_REFRESH_MS - elapsed_ms)
@@ -2234,7 +2236,7 @@ class WatcherViewerApp:
                     return
             self._pending_result = None
 
-        if self._manual_refreshing and was_manual:
+        if self._manual_refreshing:
             self._finish_manual_refresh(now, snaps, runs, err)
         else:
             if err is None:
@@ -2294,7 +2296,13 @@ class WatcherViewerApp:
         if self.refresh_feedback_lbl is not None:
             self.refresh_feedback_lbl.config(text="최신 상태 확인 중…", fg=ACCENT_BLUE, bg=ACCENT_BLUE_BG)
 
+        self._manual_watchdog_id = self.root.after(20000, self._manual_refresh_watchdog)
         self._request_async_scan(manual=True, force_inbox=True)
+
+    def _manual_refresh_watchdog(self) -> None:
+        self._manual_watchdog_id = None
+        if self._manual_refreshing and not self._closing:
+            self._finish_manual_refresh(datetime.now(), [], [], TimeoutError("새로고침 시간 초과"))
 
     def _finish_manual_refresh(
         self,

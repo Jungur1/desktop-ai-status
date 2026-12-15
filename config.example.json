@@ -1,0 +1,35 @@
+{
+  "inboxDir": "",
+  "watchers": [
+    {
+      "id": "agy",
+      "label": "agy",
+      "dir": "~/inbox-watcher-agy",
+      "queues": ["q1", "q2", "q3"],
+      "required": true
+    },
+    {
+      "id": "claude-code",
+      "label": "클로드 코드",
+      "dir": "~/inbox-watcher",
+      "queues": ["q1", "q2", "q3"],
+      "required": true
+    },
+    {
+      "id": "qwen",
+      "label": "Qwen 로컬",
+      "dir": "~/inbox-watcher-qwen",
+      "queues": ["q1"],
+      "required": false
+    }
+  ],
+  "historyLimit": 200,
+  "ui": {
+    "geometry": "1380x900",
+    "sashY": 530,
+    "filterMode": "all",
+    "queueFilterMode": "all",
+    "topmost": false,
+    "showRaw": false
+  }
+}

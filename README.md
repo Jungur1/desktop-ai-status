@@ -1,0 +1,51 @@
+# AI 작업 실시간 현황 (Desktop AI Status)
+
+로컬 PC에서 동작하는 AI 요청함 감시자(`agy`, `claude-code`, `qwen` 등)의 로그와 대기열을 **읽기 전용**으로 관찰해, 현재 작업·진행 단계·예상 소요 시간·완료/실패 이력을 한눈에 보여 주는 Windows 데스크톱 현황판입니다.
+
+## 읽기 전용 구조
+
+- 감시자 스크립트, 작업 스케줄러, 큐 설정, 요청함 파일 원본은 일절 수정하지 않습니다.
+- 감시자 로그(`runs.log`, `watcher-*.log`, `runs/*-out.txt`)와 요청함 메타데이터만 증분·캐시 방식으로 읽습니다.
+- GitHub 업데이트 확인 역시 공개 Releases API만 조회하며, 로컬 로그나 요청함 내용을 외부로 전송하지 않습니다.
+
+## 주요 기능
+
+- **3열 엔진 보드 & 다중 큐 구분**: `agy (Q1~Q3)`, `claude-code (Q1~Q3)`, `qwen (로컬)` 큐 상태를 실시간 표시합니다.
+- **예상 처리 시간·작업 시간 표시**: 완료 이력 평균을 바탕으로 진행 중 작업의 남은 시간과 대기열 순번별 예상 시작·완료 시각을 계산합니다.
+- **세션 이어받기**: 작업 항목에서 바로 새 터미널을 열어 해당 CLI 세션을 이어받을 수 있습니다(UUID 검증 및 환경변수 기반 안전 전달).
+- **저부하 최적화**:
+  - 백그라운드 비동기 스캔으로 UI 스레드 블로킹 제거
+  - 파일 수정 시각·크기·바이트 오프셋 기반 증분 파싱 및 단일 `os.scandir` 요청함 캐싱
+  - 적응형 폴링(진행 중 2초 / 대기열 4초 / 유휴 절전 10초) 및 창 최소화 시 자동 일시정지
+  - 바뀐 카드·테이블 행만 갱신하는 diff 렌더링 및 이력 표시량 상한(`historyLimit`, 기본 200건)
+- **앱 내 안전 업데이트**:
+  - GitHub Releases 최신 버전 확인 및 앱 내 다운로드·적용
+  - SHA-256 무결성 검증(미일치·누락 시 실행 차단) 및 Zip-Slip 경로 검증
+  - `config.json`·`data/` 사용자 설정·창 상태 보존 교체, 자동 숨김 재시작, 실패 시 이전 버전 자동 롤백
+
+## 설치 및 실행
+
+- 요구 사항: Windows 10/11, Python 3.11+ (표준 라이브러리 `tkinter`만 사용, 추가 패키지 불필요)
+- 권장 설치 경로: `%LOCALAPPDATA%\Programs\DesktopAIStatus`
+
+1. [GitHub Releases](https://github.com/Jungur1/desktop-ai-status/releases)에서 최신 `desktop-ai-status-vX.Y.Z.zip`과 `SHA256SUMS.txt`를 내려받습니다.
+2. SHA-256 해시를 확인한 뒤 `%LOCALAPPDATA%\Programs\DesktopAIStatus`에 압축을 풉니다.
+3. 필요하면 `config.example.json`을 `config.json`으로 복사해 `inboxDir`과 감시자 경로를 지정합니다(지정하지 않으면 기본 감시자 `config.json`에서 자동 탐색합니다).
+4. 아래 명령 또는 바탕화면 바로가기로 실행합니다.
+
+```powershell
+pythonw.exe "%LOCALAPPDATA%\Programs\DesktopAIStatus\viewer.pyw"
+```
+
+CLI 동작 점검(GUI 창 없이 파싱 상태만 확인):
+
+```powershell
+python.exe "%LOCALAPPDATA%\Programs\DesktopAIStatus\viewer.pyw" --check
+```
+
+## 앱 내 업데이트
+
+1. 앱 상단 우측의 **업데이트 확인** 버튼을 누르거나, 시작 시 하루 1회 자동 확인 결과를 기다립니다.
+2. 새 버전 배너가 표시되면 **지금 업데이트**를 누릅니다.
+3. 앱이 자동으로 `.zip`을 내려받아 SHA-256을 검증한 뒤 `config.json`과 `data/`를 보존하며 교체하고 재시작합니다.
+4. 교체 도중 오류가 발생하면 백업본으로 자동 복구되며, 다음 실행 시 상단 배너에 결과가 표시됩니다.

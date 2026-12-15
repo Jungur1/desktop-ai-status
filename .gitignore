@@ -1,0 +1,21 @@
+# User config & runtime data (preserved across in-app updates, never committed)
+config.json
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Build & packaging artifacts
+dist/
+build/
+*.zip
+SHA256SUMS.txt
+
+# Logs & temporary files
+*.log
+*.tmp
+.env
+.env.*

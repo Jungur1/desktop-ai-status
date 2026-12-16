@@ -799,7 +799,7 @@ class WatcherCard(tk.Frame):
 
         self.stats_lbl = tk.Label(
             bottom,
-            text="오늘 완료 0 · 대기 0 · 확인 0 · 실패 0",
+            text="오늘 완료 0 · 대기 0 · 확인 0",
             bg=CARD_BG,
             fg=TEXT_DIM,
             font=(FONT_FAMILY, 8),
@@ -867,7 +867,7 @@ class WatcherCard(tk.Frame):
             first_p = snap.pending_runs[0]
             target_run = (
                 snap.latest_run
-                if (snap.latest_run and snap.latest_run.status in ("확인필요", "실패"))
+                if (snap.latest_run and snap.latest_run.status == "확인필요")
                 else None
             )
             border_color = ACCENT_PURPLE
@@ -877,7 +877,7 @@ class WatcherCard(tk.Frame):
                 eta_text, eta_fg = f"총 대기 {len(snap.pending_runs)}건 · {basis_line}", TEXT_MUTED
             else:
                 eta_text, eta_fg = basis_line, TEXT_DIM
-        elif snap.latest_run and snap.latest_run.status in ("확인필요", "실패"):
+        elif snap.latest_run and snap.latest_run.status == "확인필요":
             target_run = snap.latest_run
             border_color = CARD_BORDER
             st_lbl, st_fg, _ = status_style(snap.latest_run.status)
@@ -889,7 +889,7 @@ class WatcherCard(tk.Frame):
             border_color = CARD_BORDER
             if snap.latest_run:
                 req_text, req_fg = "대기 중 (처리 중인 작업 없음)", TEXT_MUTED
-                stage_text, stage_fg = "새 요청을 기다리는 중 · 완료 내역은 하단 목록 참조", TEXT_DIM
+                stage_text, stage_fg = "새 요청을 기다리는 중 · 작업 내역은 하단 목록 참조", TEXT_DIM
             else:
                 req_text, req_fg = "작업 기록 없음", TEXT_MUTED
                 stage_text, stage_fg = snap.last_event_text, TEXT_DIM
@@ -902,7 +902,7 @@ class WatcherCard(tk.Frame):
 
         stats_text = (
             f"오늘 완료 {snap.today_done} · 대기 {len(snap.pending_runs)} · "
-            f"확인 {snap.today_check} · 실패 {snap.today_fail}"
+            f"확인 {snap.today_check}"
         )
 
         sig = (
@@ -1221,7 +1221,7 @@ class EngineColumn(tk.Frame):
             button = self.summaries[key]
             snap = self.snapshots[key]
             run = snap.current_run or (snap.pending_runs[0] if snap.pending_runs else snap.latest_run)
-            task = " ".join(run.title.split()) if run else ""
+            task = " ".join(run.title.split()) if run and run.status != "실패" else ""
             if tiny:
                 self.queue_menu.entryconfigure(2 * idx, label=f"{snap.label}  {task}".rstrip())
                 self.queue_menu.entryconfigure(2 * idx + 1, state=card.resume_btn["state"],

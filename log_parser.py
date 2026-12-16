@@ -1974,7 +1974,7 @@ def _build_snapshot(
         state_label = "처리중"
     elif pending_runs:
         state_label = "대기열"
-    elif latest_run and latest_run.status in ("확인필요", "실패"):
+    elif latest_run and latest_run.status == "확인필요":
         state_label = latest_run.status
     else:
         state_label = "대기"

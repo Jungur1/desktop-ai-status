@@ -63,5 +63,5 @@ python.exe "%LOCALAPPDATA%\Programs\DesktopAIStatus\viewer.pyw" --check
 
 Windows 기본 설치 경로(%ProgramFiles%\GitHub CLI\gh.exe)의 GitHub CLI가 github.com에 로그인되어 있으면 인증된 API로 최신 릴리스를 조회합니다. gh auth status에서 keyring 저장을 확인하세요. 앱 설정이나 배포 파일에 토큰을 넣지 마세요. CLI가 없거나 조회에 실패하면 공개 API를 사용합니다.
 
-시작 시 성공한 당일 결과를 재사용하며 수동 확인도 CLI 응답을 5분간 재사용합니다. 새 릴리스가 보이지 않으면 5분 뒤 다시 확인하세요.
+시작 시 성공한 당일 결과를 재사용하며 수동 확인은 매번 새로 조회합니다. API 오류 시 공개 릴리스의 최신 태그를 확인하고 설치 전에 SHA256SUMS.txt로 ZIP을 검증합니다.
 

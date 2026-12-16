@@ -137,6 +137,21 @@ class TestLogParserIncremental(unittest.TestCase):
 
 
 class TestUpdater(unittest.TestCase):
+    def test_quota_fallback(self):
+        from unittest.mock import patch
+        error = upd._error_result("1.0.0", "RATE_LIMITED", "quota")
+        with patch.object(upd, "_fetch_api", return_value=error), patch.object(
+            upd.urllib.request, "build_opener"
+        ) as opener:
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.geturl.return_value = upd.GITHUB_RELEASES_URL + "/tag/v2.0.0"
+            info = upd.fetch_latest_release(current_version="1.0.0")
+            self.assertTrue(info["hasUpdate"])
+            self.assertEqual(info["assetName"], "desktop-ai-status-v2.0.0.zip")
+            self.assertTrue(info["checksumUrl"].endswith("/v2.0.0/SHA256SUMS.txt"))
+            response.geturl.return_value = "invalid"
+            self.assertEqual(upd.fetch_latest_release(), error)
+
     def test_semver_and_url_security(self) -> None:
         self.assertEqual(upd.compare_semver("1.0.0", "1.0.1"), 1)
         self.assertEqual(upd.compare_semver("1.0.0", "v1.0.0"), 0)
@@ -258,7 +273,7 @@ class TestUpdater(unittest.TestCase):
                 self.assertTrue(fail_res["ok"])
                 proc_fail = subprocess.run(
                     ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", fail_res["scriptPath"]],
-                    capture_output=True,
+                    capture_output=True, creationflags=upd.CREATE_NO_WINDOW,
                     text=True,
                     timeout=30,
                 )
@@ -284,7 +299,7 @@ class TestUpdater(unittest.TestCase):
                 self.assertTrue(ok_res["ok"])
                 proc_ok = subprocess.run(
                     ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ok_res["scriptPath"]],
-                    capture_output=True,
+                    capture_output=True, creationflags=upd.CREATE_NO_WINDOW,
                     text=True,
                     timeout=30,
                 )

@@ -2,7 +2,7 @@
 """GitHub Releases 공개 API 기반 앱 내 업데이트 확인 및 자동 업데이트 모듈.
 
 설계 원칙:
-- GitHub CLI가 인증과 5분 캐시를 담당하며 앱은 토큰을 읽거나 저장하지 않는다.
+- GitHub CLI가 인증과 최신 조회를 담당하며 앱은 토큰을 읽거나 저장하지 않는다.
 - 요청함·볼트 내용 등 로컬 데이터는 절대 외부로 전송하지 않는다.
 - 상시 백그라운드 업데이트 폴링이나 사용자 동의 없는 자동 설치를 하지 않는다.
 - SHA-256 무결성 검증에 실패하거나 체크섬이 없으면 즉시 중단하고 파일을 실행하지 않는다.
@@ -450,7 +450,7 @@ def _gh_latest(timeout: float) -> Optional[bytes]:
         return None
     try:
         result = subprocess.run(
-            [str(cli), "api", "--hostname", "github.com", "--cache", "5m",
+            [str(cli), "api", "--hostname", "github.com",
              GITHUB_LATEST_RELEASE_API],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             creationflags=CREATE_NO_WINDOW, timeout=timeout,
@@ -462,6 +462,31 @@ def _gh_latest(timeout: float) -> Optional[bytes]:
 
 
 def fetch_latest_release(
+    api_url=GITHUB_LATEST_RELEASE_API, current_version=APP_VERSION,
+    timeout_sec=DEFAULT_TIMEOUT_SEC, fetcher=None, checked_at=None,
+):
+    result = _fetch_api(api_url, current_version, timeout_sec, fetcher, checked_at)
+    if result["ok"] or fetcher is not None or api_url != GITHUB_LATEST_RELEASE_API:
+        return result
+    try:
+        req = urllib.request.Request(GITHUB_RELEASES_URL + "/latest", method="HEAD")
+        with urllib.request.build_opener(_SafeRedirectHandler()).open(req, timeout=timeout_sec) as resp:
+            url = resp.geturl()
+        prefix = GITHUB_RELEASES_URL + "/tag/"
+        tag = url[len(prefix):]
+        if not url.startswith(prefix) or not re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", tag):
+            return result
+        base = GITHUB_RELEASES_URL + "/download/" + tag + "/"
+        names = (f"desktop-ai-status-{tag}.zip", "SHA256SUMS.txt")
+        return parse_release_payload({
+            "tag_name": tag, "html_url": url,
+            "assets": [{"name": n, "browser_download_url": base + n} for n in names],
+        }, current_version, checked_at)
+    except (OSError, ValueError):
+        return result
+
+
+def _fetch_api(
     api_url: str = GITHUB_LATEST_RELEASE_API,
     current_version: str = APP_VERSION,
     timeout_sec: float = DEFAULT_TIMEOUT_SEC,
@@ -721,7 +746,7 @@ def build_apply_script(
 ) -> str:
     """앱 종료 대기 -> 백업 -> config.json·data/ 보존 교체 -> 실패 시 자동 롤백 -> 숨김 재시작 스크립트."""
     launch_exe, launch_args = _resolve_restart_command(install_dir, restart_args)
-    args_literal = "@(" + ", ".join(_ps_quote(a) for a in launch_args) + ")"
+    args_literal = _ps_quote(subprocess.list2cmdline(launch_args))
     restart_flag = "$true" if restart_after else "$false"
     sim_fail_line = "throw 'SIMULATED_APPLY_FAILURE'" if simulate_apply_failure else ""
 
@@ -786,7 +811,7 @@ function Launch-App() {{
     if (-not $RestartAfter) {{ return }}
     if (-not (Test-Path -LiteralPath $LaunchExe)) {{ return }}
     try {{
-        if ($LaunchArgs.Count -gt 0) {{
+        if ($LaunchArgs) {{
             Start-Process -FilePath $LaunchExe -ArgumentList $LaunchArgs -WorkingDirectory $InstallDir -WindowStyle Hidden
         }} else {{
             Start-Process -FilePath $LaunchExe -WorkingDirectory $InstallDir -WindowStyle Hidden

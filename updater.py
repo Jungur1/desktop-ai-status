@@ -2,7 +2,7 @@
 """GitHub Releases 공개 API 기반 앱 내 업데이트 확인 및 자동 업데이트 모듈.
 
 설계 원칙:
-- GitHub 인증 토큰 없이 공개 Releases API만 읽는다.
+- GitHub CLI가 인증과 5분 캐시를 담당하며 앱은 토큰을 읽거나 저장하지 않는다.
 - 요청함·볼트 내용 등 로컬 데이터는 절대 외부로 전송하지 않는다.
 - 상시 백그라운드 업데이트 폴링이나 사용자 동의 없는 자동 설치를 하지 않는다.
 - SHA-256 무결성 검증에 실패하거나 체크섬이 없으면 즉시 중단하고 파일을 실행하지 않는다.
@@ -441,6 +441,26 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _gh_latest(timeout: float) -> Optional[bytes]:
+    # Use the installed CLI, never an executable in the working directory.
+    if sys.platform != "win32":
+        return None
+    cli = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "GitHub CLI" / "gh.exe"
+    if not cli.is_file():
+        return None
+    try:
+        result = subprocess.run(
+            [str(cli), "api", "--hostname", "github.com", "--cache", "5m",
+             GITHUB_LATEST_RELEASE_API],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            creationflags=CREATE_NO_WINDOW, timeout=timeout,
+            env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_DEBUG": ""},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return result.stdout if result.returncode == 0 else None
+
+
 def fetch_latest_release(
     api_url: str = GITHUB_LATEST_RELEASE_API,
     current_version: str = APP_VERSION,
@@ -452,6 +472,8 @@ def fetch_latest_release(
     try:
         if fetcher is not None:
             status_code, body_text, _ = fetcher(api_url, timeout_sec)
+        elif api_url == GITHUB_LATEST_RELEASE_API and (body := _gh_latest(timeout_sec)):
+            status_code, body_text = 200, body.decode("utf-8", errors="replace")
         else:
             req = urllib.request.Request(
                 api_url,

@@ -58,3 +58,9 @@ python.exe "%LOCALAPPDATA%\Programs\DesktopAIStatus\viewer.pyw" --check
 2. 새 버전 배너가 표시되면 **지금 업데이트**를 누릅니다.
 3. 앱이 자동으로 `.zip`을 내려받아 SHA-256을 검증한 뒤 `config.json`과 `data/`를 보존하며 교체하고 재시작합니다.
 4. 교체 도중 오류가 발생하면 백업본으로 자동 복구되며, 다음 실행 시 상단 배너에 결과가 표시됩니다.
+## 업데이트 확인 인증
+
+Windows 기본 설치 경로(%ProgramFiles%\GitHub CLI\gh.exe)의 GitHub CLI가 github.com에 로그인되어 있으면 인증된 API로 최신 릴리스를 조회합니다. gh auth status에서 keyring 저장을 확인하세요. 앱 설정이나 배포 파일에 토큰을 넣지 마세요. CLI가 없거나 조회에 실패하면 공개 API를 사용합니다.
+
+시작 시 성공한 당일 결과를 재사용하며 수동 확인도 CLI 응답을 5분간 재사용합니다. 새 릴리스가 보이지 않으면 5분 뒤 다시 확인하세요.
+

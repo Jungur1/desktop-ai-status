@@ -337,11 +337,18 @@ def summarize_codex(
     if not status.found:
         return EngineUsage("codex", "한도 정보 없음", "Codex 세션 기록(~/.codex/sessions)을 찾지 못함", level="idle")
     headline, bar, level, reset = _limit_display(status, now)
-    details = [reset] if reset else []
-    details.append(f"오늘 토큰 {format_tokens(status.today_tokens)} · 세션 {status.today_sessions}")
+    details = [f"오늘 토큰 {format_tokens(status.today_tokens)} · 세션 {status.today_sessions}"]
     if today_done or today_minutes:
         details.append(f"요청 {today_done}건 · {_format_minutes(today_minutes)}")
-    return EngineUsage("codex", headline, " · ".join(details), level, bar, {"plan": status.plan_type})
+    return EngineUsage("codex", headline, _join_reset(reset, " · ".join(details)), level, bar,
+                       {"plan": status.plan_type})
+
+
+def _join_reset(reset: str, rest: str) -> str:
+    """초기화 시각과 나머지(오늘 토큰·작업량)는 줄을 나눠 표시한다."""
+    if reset and rest:
+        return f"{reset}\n{rest}"
+    return reset or rest
 
 
 def _limit_display(status: CodexStatus, now: datetime):
@@ -598,7 +605,7 @@ def apply_limit_rows(usage: EngineUsage, rows: List[Tuple[float, int, Optional[f
     usage.headline = headline
     usage.bar_percent = bar
     usage.level = level
-    usage.detail = f"{reset} · {detail}" if reset else detail
+    usage.detail = _join_reset(reset, detail)
     return usage
 
 

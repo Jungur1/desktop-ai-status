@@ -95,7 +95,7 @@ CARD_REQ_LINES = 2
 CARD_STAGE_LINES = 2
 CARD_ETA_LINES = 2
 USAGE_HEADLINE_LINES = 1
-USAGE_DETAIL_LINES = 2
+USAGE_DETAIL_LINES = 3
 POLL_MS = 2000
 MIN_MANUAL_REFRESH_MS = 320
 REFRESH_DONE_BTN_MS = 1400
@@ -1120,7 +1120,7 @@ class EngineColumn(tk.Frame):
         usage = tk.Frame(self, bg=CARD_BG, padx=10)
         usage.pack(fill="x")
         self.usage_frame = usage
-        # 머리글 높이 통일: 요약 1줄 + 막대 자리(항상 확보) + 상세 2줄
+        # 머리글 높이 통일: 요약 1줄 + 막대 자리(항상 확보) + 상세 3줄(초기화 / 오늘 토큰·작업량)
         self.usage_lbl = FixedLinesLabel(
             usage,
             max_lines=USAGE_HEADLINE_LINES,
@@ -3077,7 +3077,7 @@ def main() -> int:
                 continue
             seen_usage.add(s.watcher_id)
             u = s.engine_usage
-            print(f"  - {s.watcher_base_label or s.watcher_id}: [{u.level}] {u.headline} | {u.detail}")
+            print(f"  - {s.watcher_base_label or s.watcher_id}: [{u.level}] {u.headline} | {u.detail.replace(chr(10), ' · ')}")
         return 0
     root.mainloop()
     return 0

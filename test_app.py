@@ -58,6 +58,8 @@ class LimitDisplayTests(unittest.TestCase):
             self.assertEqual((u.headline, u.level, u.bar_percent), (head, level, bar))
             self.assertTrue(u.detail.startswith("초기화 "), u.detail)
             self.assertIn("오늘 0건", u.detail)
+            reset_line, rest_line = u.detail.split("\n")
+            self.assertTrue(reset_line.startswith("초기화 ") and rest_line.startswith("오늘 0건"), u.detail)
         past = [(70.0, 300, now.timestamp() - 60)]
         u = eu.apply_limit_rows(eu.summarize_runs_usage("agy", [], now), past, now)
         self.assertEqual((u.headline, u.bar_percent), ("한도 5시간 0%", 0.0))

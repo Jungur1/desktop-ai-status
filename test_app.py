@@ -383,5 +383,36 @@ class TestCodexEngine(unittest.TestCase):
             self.assertEqual(len(all_runs), 2)
 
 
+class TestLayoutFit(unittest.TestCase):
+    """열·카드 높이 통일용 줄 맞춤 함수 (v1.2.0)."""
+
+    @staticmethod
+    def _viewer():
+        import importlib.machinery
+        import importlib.util
+
+        loader = importlib.machinery.SourceFileLoader("viewer_mod_test", str(ROOT / "viewer.pyw"))
+        spec = importlib.util.spec_from_loader("viewer_mod_test", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+
+    def test_fit_text_lines_limits_and_ellipsis(self) -> None:
+        fit = self._viewer().fit_text_lines
+        measure = lambda t: len(t) * 10  # 글자당 10px
+        self.assertEqual(fit("짧은 글", measure, 200, 2), "짧은 글")
+        out = fit("가" * 50, measure, 100, 2)
+        lines = out.split("\n")
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[-1].endswith("…"))
+        self.assertTrue(all(measure(x) <= 100 for x in lines))
+        # 원래 줄바꿈이 max_lines보다 많으면 잘리고 … 이 붙는다
+        out2 = fit("a\nb\nc", measure, 100, 2)
+        self.assertEqual(out2.split("\n")[0], "a")
+        self.assertTrue(out2.endswith("…"))
+        self.assertEqual(len(out2.split("\n")), 2)
+        self.assertEqual(fit("", measure, 100, 1), "")
+
+
 if __name__ == "__main__":
     unittest.main()

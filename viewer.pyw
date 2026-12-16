@@ -20,6 +20,7 @@ import tkinter as tk
 import webbrowser
 from datetime import datetime
 from pathlib import Path
+from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -89,6 +90,12 @@ ENGINE_COLUMNS = [
 ]
 
 FONT_FAMILY = "맑은 고딕"
+# 열·카드 레이아웃 통일 기준 (v1.2.0): 내용 길이와 상관없이 모든 열·카드를 같은 크기로 그린다
+CARD_REQ_LINES = 1
+CARD_STAGE_LINES = 2
+CARD_ETA_LINES = 2
+USAGE_HEADLINE_LINES = 1
+USAGE_DETAIL_LINES = 2
 POLL_ACTIVE_MS = 2000
 POLL_PENDING_MS = 4000
 POLL_IDLE_MS = 10000
@@ -292,6 +299,88 @@ def launch_resume_terminal(run: lp.RunEntry) -> Tuple[bool, str]:
         return True, display_cmd
     except OSError as exc:
         return False, f"터미널을 열지 못했습니다: {exc}"
+
+
+def fit_text_lines(text: str, measure: Callable[[str], int], width_px: int, max_lines: int) -> str:
+    """text를 width_px 안에 줄바꿈해 최대 max_lines 줄로 자른다(넘치면 마지막 줄 끝에 …).
+
+    카드·열 머리글 높이를 내용과 무관하게 같게 유지하려고 쓴다. measure는 글자열 픽셀 폭 함수.
+    """
+    max_lines = max(1, int(max_lines))
+    width_px = max(20, int(width_px))
+    lines: List[str] = []
+    truncated = False
+    for para in str(text or "").split("\n"):
+        cur = ""
+        for ch in para:
+            if measure(cur + ch) <= width_px or not cur:
+                cur += ch
+                continue
+            # 공백 기준으로 끊을 수 있으면 단어 단위로 넘긴다
+            cut = cur.rfind(" ")
+            if cut > 0 and len(cur) - cut < 14:
+                lines.append(cur[:cut])
+                cur = cur[cut + 1:] + ch
+            else:
+                lines.append(cur)
+                cur = ch
+            if len(lines) >= max_lines:
+                truncated = True
+                break
+        if truncated:
+            break
+        lines.append(cur)
+        if len(lines) >= max_lines:
+            break
+    # 원문이 더 남았는지 확인
+    if not truncated:
+        consumed = "\n".join(lines)
+        if len(consumed.replace("\n", "").replace(" ", "")) < len(str(text or "").replace("\n", "").replace(" ", "")):
+            truncated = True
+    lines = lines[:max_lines]
+    if truncated and lines:
+        last = lines[-1].rstrip()
+        while last and measure(last + "…") > width_px:
+            last = last[:-1]
+        lines[-1] = last + "…"
+    return "\n".join(lines)
+
+
+class FixedLinesLabel(tk.Label):
+    """항상 max_lines 줄 높이를 차지하는 라벨. 넘치는 글은 … 으로 줄이고 전체 문장은 보관한다."""
+
+    def __init__(self, master: tk.Widget, max_lines: int = 1, text: str = "", **kw: Any) -> None:
+        kw.setdefault("anchor", "nw")
+        kw.setdefault("justify", "left")
+        super().__init__(master, text="", height=max_lines, **kw)
+        self.max_lines = max_lines
+        self._full_text = ""
+        self._fit_width = 0
+        self._shown = ""
+        self._font = tkfont.Font(font=self.cget("font"))
+        self.set_text(text)
+
+    def set_width(self, width_px: int) -> None:
+        width_px = int(width_px)
+        if width_px != self._fit_width:
+            self._fit_width = width_px
+            self._refit()
+
+    def set_text(self, text: str) -> None:
+        text = str(text or "")
+        if text != self._full_text:
+            self._full_text = text
+            self._refit()
+
+    def full_text(self) -> str:
+        return self._full_text
+
+    def _refit(self) -> None:
+        width = self._fit_width or 320
+        shown = fit_text_lines(self._full_text, self._font.measure, width, self.max_lines)
+        if shown != self._shown:
+            self._shown = shown
+            self.config(text=shown)
 
 
 def _rounded_rect_points(x1: float, y1: float, x2: float, y2: float, r: float) -> List[float]:
@@ -660,52 +749,49 @@ class WatcherCard(tk.Frame):
         )
         self.badge_lbl.pack(side="right")
 
-        self.req_lbl = tk.Label(
+        # 카드 높이 통일: 요청 1줄 · 단계 2줄 · 예상 2줄 · 충돌 경고 1줄을 항상 같은 높이로 잡는다
+        self.req_lbl = FixedLinesLabel(
             self,
+            max_lines=CARD_REQ_LINES,
             text="처리 중인 요청 없음",
             bg=CARD_BG,
             fg=TEXT_PRIMARY,
             font=(FONT_FAMILY, 9, "bold"),
-            anchor="w",
-            justify="left",
-            wraplength=340,
         )
         self.req_lbl.pack(fill="x", pady=(4, 1))
 
-        self.stage_lbl = tk.Label(
+        self.stage_lbl = FixedLinesLabel(
             self,
+            max_lines=CARD_STAGE_LINES,
             text="새 요청을 기다리는 중",
             bg=CARD_BG,
             fg=TEXT_MUTED,
             font=(FONT_FAMILY, 8),
-            anchor="w",
-            justify="left",
-            wraplength=360,
         )
         self.stage_lbl.pack(fill="x", pady=(0, 1))
 
-        self.eta_lbl = tk.Label(
+        self.eta_lbl = FixedLinesLabel(
             self,
+            max_lines=CARD_ETA_LINES,
             text="",
             bg=CARD_BG,
             fg=TEXT_DIM,
             font=(FONT_FAMILY, 8),
-            anchor="w",
-            justify="left",
-            wraplength=360,
         )
         self.eta_lbl.pack(fill="x", pady=(0, 2))
 
+        # 충돌 경고 줄은 항상 자리를 잡아 두고, 진행 중이 아닐 때는 빈 줄로 둔다(카드 높이 고정)
         self.conflict_lbl = tk.Label(
             self,
-            text="⚠ 실행 중 · 동시 이어받기 충돌 주의",
-            bg=ACCENT_AMBER_BG,
+            text="",
+            bg=CARD_BG,
             fg=ACCENT_AMBER,
             font=(FONT_FAMILY, 8, "bold"),
             anchor="w",
             padx=6,
             pady=1,
         )
+        self.conflict_lbl.pack(fill="x", pady=(0, 2))
 
         bottom = tk.Frame(self, bg=CARD_BG)
         bottom.pack(fill="x", pady=(2, 0))
@@ -719,7 +805,7 @@ class WatcherCard(tk.Frame):
             font=(FONT_FAMILY, 8),
             anchor="w",
         )
-        self.stats_lbl.pack(side="left")
+        self.stats_lbl.pack(side="left", fill="x", expand=True)
 
         self.resume_btn = tk.Button(
             bottom,
@@ -737,17 +823,16 @@ class WatcherCard(tk.Frame):
             cursor="hand2",
             state="disabled",
         )
-        self.resume_btn.pack(side="right")
+        # 버튼을 먼저 배치해 좁은 카드에서 통계 글이 버튼 밑으로 겹치지 않게 한다
+        self.resume_btn.pack(side="right", padx=(6, 0), before=self.stats_lbl)
 
         self.bind("<Configure>", self._on_card_resize)
 
     def _on_card_resize(self, event: tk.Event) -> None:
         wrap = max(140, event.width - 28)
-        if int(self.req_lbl.cget("wraplength")) != wrap:
-            self.req_lbl.config(wraplength=wrap)
-            self.stage_lbl.config(wraplength=wrap)
-            self.eta_lbl.config(wraplength=wrap)
-            self.conflict_lbl.config(wraplength=wrap)
+        self.req_lbl.set_width(wrap)
+        self.stage_lbl.set_width(wrap)
+        self.eta_lbl.set_width(wrap)
 
     def _handle_resume_click(self) -> None:
         if self._target_run and self._on_resume:
@@ -843,16 +928,17 @@ class WatcherCard(tk.Frame):
         self.name_lbl.config(text=snap.label)
         self.badge_lbl.config(text=badge_text, fg=fg, bg=bg)
         self.config(highlightbackground=border_color)
-        self.req_lbl.config(text=req_text, fg=req_fg)
-        self.stage_lbl.config(text=stage_text, fg=stage_fg)
-        self.eta_lbl.config(text=eta_text, fg=eta_fg)
+        self.req_lbl.config(fg=req_fg)
+        self.req_lbl.set_text(req_text)
+        self.stage_lbl.config(fg=stage_fg)
+        self.stage_lbl.set_text(stage_text)
+        self.eta_lbl.config(fg=eta_fg)
+        self.eta_lbl.set_text(eta_text)
 
         if show_conflict:
-            if not self.conflict_lbl.winfo_ismapped():
-                self.conflict_lbl.pack(fill="x", pady=(0, 2), before=self.bottom_frame)
+            self.conflict_lbl.config(text="⚠ 실행 중 · 동시 이어받기 충돌 주의", bg=ACCENT_AMBER_BG)
         else:
-            if self.conflict_lbl.winfo_ismapped():
-                self.conflict_lbl.pack_forget()
+            self.conflict_lbl.config(text="", bg=CARD_BG)
 
         if resume_mode == "running":
             self.resume_btn.config(
@@ -941,7 +1027,17 @@ class EngineColumn(tk.Frame):
         accent_bg: str,
         on_resume: Optional[Callable[[lp.RunEntry], None]] = None,
     ) -> None:
-        super().__init__(master, bg=PANEL_BG, highlightbackground=CARD_BORDER, highlightthickness=1)
+        # width/height=1 + pack_propagate(False): 내용 길이가 열 요청 폭에 영향을 주지 않게 해서
+        # grid uniform 열이 창 폭과 상관없이 항상 같은 너비로 나뉘게 한다.
+        super().__init__(
+            master,
+            bg=PANEL_BG,
+            highlightbackground=CARD_BORDER,
+            highlightthickness=1,
+            width=1,
+            height=1,
+        )
+        self.pack_propagate(False)
         self.engine_id = engine_id
         self.title_text = title
         self.accent = accent
@@ -995,31 +1091,32 @@ class EngineColumn(tk.Frame):
             padx=7,
             pady=2,
         )
-        self.count_lbl.pack(side="right")
+        # 좁은 창에서도 상태 배지가 제목에 덮이지 않게 제목 상자보다 먼저 배치한다
+        self.count_lbl.pack(side="right", padx=(6, 0), before=title_box)
 
         # 사용량 줄: 한도/오늘 작업량 요약 + (사용률이 있으면) 막대
         usage = tk.Frame(self, bg=CARD_BG, padx=10)
         usage.pack(fill="x")
         self.usage_frame = usage
-        self.usage_lbl = tk.Label(
+        # 머리글 높이 통일: 요약 1줄 + 막대 자리(항상 확보) + 상세 2줄
+        self.usage_lbl = FixedLinesLabel(
             usage,
+            max_lines=USAGE_HEADLINE_LINES,
             text="사용량 확인 중…",
             bg=CARD_BG,
             fg=TEXT_MUTED,
             font=(FONT_FAMILY, 8, "bold"),
-            anchor="w",
-            justify="left",
         )
         self.usage_lbl.pack(fill="x")
         self.usage_bar = tk.Canvas(usage, height=4, bg=CARD_BG, highlightthickness=0, bd=0)
-        self.usage_detail_lbl = tk.Label(
+        self.usage_bar.pack(fill="x", pady=(2, 2))
+        self.usage_detail_lbl = FixedLinesLabel(
             usage,
+            max_lines=USAGE_DETAIL_LINES,
             text="",
             bg=CARD_BG,
             fg=TEXT_DIM,
             font=(FONT_FAMILY, 8),
-            anchor="w",
-            justify="left",
         )
         self.usage_detail_lbl.pack(fill="x", pady=(0, 6))
         self.usage_bar.bind("<Configure>", lambda _e: self._draw_usage_bar())
@@ -1052,9 +1149,8 @@ class EngineColumn(tk.Frame):
 
     def _on_usage_resize(self, event: tk.Event) -> None:
         wrap = max(120, event.width - 20)
-        if int(self.usage_lbl.cget("wraplength")) != wrap:
-            self.usage_lbl.config(wraplength=wrap)
-            self.usage_detail_lbl.config(wraplength=wrap)
+        self.usage_lbl.set_width(wrap)
+        self.usage_detail_lbl.set_width(wrap)
 
     def _draw_usage_bar(self) -> None:
         c = self.usage_bar
@@ -1074,8 +1170,9 @@ class EngineColumn(tk.Frame):
             return
         self._usage_sig = sig
         if usage is None:
-            self.usage_lbl.config(text="사용량 정보 없음", fg=TEXT_DIM)
-            self.usage_detail_lbl.config(text="")
+            self.usage_lbl.config(fg=TEXT_DIM)
+            self.usage_lbl.set_text("사용량 정보 없음")
+            self.usage_detail_lbl.set_text("")
             self._usage_pct = None
         else:
             level = getattr(usage, "level", "ok")
@@ -1085,14 +1182,11 @@ class EngineColumn(tk.Frame):
                 "idle": TEXT_DIM,
             }.get(level, self.accent)
             self._usage_color = {"limit": ACCENT_RED, "warn": ACCENT_AMBER}.get(level, self.accent)
-            self.usage_lbl.config(text=f"사용량 · {usage.headline}", fg=fg)
-            self.usage_detail_lbl.config(text=usage.detail)
+            self.usage_lbl.config(fg=fg)
+            self.usage_lbl.set_text(f"사용량 · {usage.headline}")
+            self.usage_detail_lbl.set_text(usage.detail)
             self._usage_pct = usage.bar_percent
-        if self._usage_pct is not None:
-            if not self.usage_bar.winfo_ismapped():
-                self.usage_bar.pack(fill="x", pady=(2, 2), before=self.usage_detail_lbl)
-        elif self.usage_bar.winfo_ismapped():
-            self.usage_bar.pack_forget()
+        # 막대 자리는 모든 열에 항상 두고, 사용률이 없으면 비워 둔다(열 머리글 높이 통일)
         self._draw_usage_bar()
 
     def _update_scroll_state(self) -> None:

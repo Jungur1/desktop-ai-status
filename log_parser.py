@@ -1640,6 +1640,46 @@ def build_inbox_owned_runs(
     return out
 
 
+def _merge_codex_extra_runs(
+    q_specs: List[Dict[str, object]],
+    inbox_data: Dict[str, object],
+    codex_status: Optional["eu.CodexStatus"],
+    now: datetime,
+    running_filenames: Set[str],
+    all_runs: List[RunEntry],
+) -> None:
+    """전용 Codex 감시자(Q1~Q3)가 있을 때, 감시자 로그에 없는 요청함 담당 기록(Codex 앱 직접 처리 등)과
+    세션 활동을 큐 카드에 덧붙인다. 담당이 codex-qN이면 그 큐, 아니면 첫 큐 카드에 붙인다."""
+    logged: Set[str] = set()
+    for sp in q_specs:
+        for r in list(sp["runs"]) + list(sp["extra"]):  # type: ignore[arg-type]
+            if r.req_filename:
+                logged.add(r.req_filename)
+    by_tag = {str(sp["queue_tag"]).lower(): sp for sp in q_specs}
+    first = q_specs[0]
+    label = str(first["base_label"])
+    extra_runs = [r for r in build_inbox_owned_runs(inbox_data, "codex", label, now) if r.req_filename not in logged]
+    any_running = any(
+        r.status == "진행중" for sp in q_specs for r in sp["runs"]  # type: ignore[attr-defined]
+    ) or any(r.status == "진행중" for r in extra_runs)
+    if codex_status is not None and not any_running:
+        sess = build_codex_session_run(codex_status, label, now)
+        if sess is not None:
+            extra_runs.append(sess)
+    for r in extra_runs:
+        owner_line = next((d for d in r.detail_lines if d.startswith("담당: ")), "")
+        mq = re.match(r"^담당: codex[-_][qQ]?(\d+)$", owner_line, re.IGNORECASE)
+        target = by_tag.get(f"q{mq.group(1)}") if mq else None
+        if target is None:
+            target = first
+        r.queue_tag = str(target["queue_tag"])
+        target["runs"] = list(target["runs"]) + [r]  # type: ignore[arg-type]
+        target["exists"] = True
+        if r.status == "진행중" and r.req_filename:
+            running_filenames.add(r.req_filename)
+        all_runs.append(r)
+
+
 def build_codex_session_run(status: "eu.CodexStatus", label: str, now: datetime) -> Optional[RunEntry]:
     """요청함에 처리중 항목이 없을 때 Codex 세션 활동을 '진행중' 항목으로 보여준다."""
     if not status.active:
@@ -2131,6 +2171,9 @@ def collect_all(
         codex_status: Optional[eu.CodexStatus] = None
         if any(str(sp["watcher_id"]) == "codex" for sp in raw_snap_specs):
             codex_status = eu.read_codex_status(now)
+        codex_q_specs = [sp for sp in raw_snap_specs if str(sp["watcher_id"]) == "codex" and sp["queue_tag"]]
+        if codex_q_specs:
+            _merge_codex_extra_runs(codex_q_specs, inbox_data, codex_status, now, running_filenames, all_runs)
         for spec in raw_snap_specs:
             if str(spec["watcher_id"]) != "codex" or spec["queue_tag"]:
                 continue

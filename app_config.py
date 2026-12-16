@@ -99,8 +99,8 @@ def default_watcher_defs() -> List[Dict[str, Any]]:
             "id": "codex",
             "label": "Codex",
             "dir": home / "inbox-watcher-codex",
-            "queues": [],
-            # 전용 감시자 폴더가 없어도 요청함(to/담당: codex)·Codex 세션 로그로 상태를 표시한다.
+            "queues": ["q1", "q2", "q3"],
+            # 전용 감시자(Q1~Q3) 로그를 읽고, 로그에 없는 요청함 담당 기록(codex*)·Codex 세션 활동도 큐 카드에 붙인다.
             "required": True,
         },
         {

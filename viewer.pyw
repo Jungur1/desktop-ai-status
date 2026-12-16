@@ -1695,7 +1695,7 @@ class WatcherViewerApp:
         self.history_limit = int(self.config.get("historyLimit") or cfg_mod.DEFAULT_HISTORY_LIMIT)
 
         ui_cfg = self.config.get("ui") or {}
-        self.root.title(f"{APP_DISPLAY_NAME} v{APP_VERSION} (agy · claude-code · qwen)")
+        self.root.title(f"{APP_DISPLAY_NAME} v{APP_VERSION} (agy · claude-code · codex · qwen)")
         self.root.geometry(str(ui_cfg.get("geometry") or "1560x900"))
         self.root.minsize(980, 680)
         self.root.configure(bg=BG)

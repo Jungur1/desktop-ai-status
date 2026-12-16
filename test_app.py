@@ -339,6 +339,49 @@ class TestCodexEngine(unittest.TestCase):
             usage = eu.summarize_runs_usage("codex", runs, now)
             self.assertEqual(usage.extra["done"], 1)
 
+    def test_default_codex_has_three_queues(self) -> None:
+        codex = next(d for d in cfg_mod.default_watcher_defs() if d["id"] == "codex")
+        self.assertEqual(codex["queues"], ["q1", "q2", "q3"])
+
+    def test_codex_extra_runs_attach_to_queue_cards(self) -> None:
+        now = datetime(2026, 12, 16, 12, 0, 0)
+        with tempfile.TemporaryDirectory() as td:
+            inbox = Path(td)
+            # 감시자 로그에 이미 있는 건 (중복 제외 대상)
+            (inbox / "20261216-1000-뮤이-codex-로그건.md").write_text(
+                "---\ntype: 요청\nto: codex\nstatus: 완료\n담당: codex-q2\ncreated: 2026-12-16 10:00\n---\n# 로그건\n",
+                encoding="utf-8",
+            )
+            # Codex 앱이 직접 처리 중인 건 (담당: codex -> Q1 카드)
+            (inbox / "20261216-1100-뮤이-codex-앱건.md").write_text(
+                "---\ntype: 요청\nto: codex\nstatus: 처리중\n담당: codex\ncreated: 2026-12-16 11:00\n---\n# 앱건\n",
+                encoding="utf-8",
+            )
+            # 담당 codex-q3 완료 건 (Q3 카드)
+            (inbox / "20261216-0900-뮤이-codex-큐3건.md").write_text(
+                "---\ntype: 요청\nto: codex\nstatus: 완료\n담당: codex-q3\ncreated: 2026-12-16 09:00\n---\n# 큐3건\n",
+                encoding="utf-8",
+            )
+            data = lp._scan_inbox_unified(inbox, force=True)
+            logged = lp.RunEntry(
+                watcher_id="codex", watcher_label="Codex", req_filename="20261216-1000-뮤이-codex-로그건.md",
+                title="로그건", sender="뮤이", status="완료", stage="", summary="", start_time=None, queue_tag="q2",
+            )
+            specs = [
+                {"watcher_id": "codex", "base_label": "Codex", "queue_tag": q, "exists": True,
+                 "runs": [logged] if q == "q2" else [], "extra": []}
+                for q in ("q1", "q2", "q3")
+            ]
+            running: set = set()
+            all_runs: list = []
+            lp._merge_codex_extra_runs(specs, data, None, now, running, all_runs)
+            titles = {s["queue_tag"]: [r.title for r in s["runs"]] for s in specs}
+            self.assertEqual(titles["q1"], ["앱건"])
+            self.assertEqual(titles["q2"], ["로그건"])
+            self.assertEqual(titles["q3"], ["큐3건"])
+            self.assertIn("20261216-1100-뮤이-codex-앱건.md", running)
+            self.assertEqual(len(all_runs), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

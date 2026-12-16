@@ -1183,15 +1183,28 @@ class EngineColumn(tk.Frame):
     def _show_card(self, key):
         if self.popup and self.popup.winfo_exists():
             self.popup.destroy()
-        self.popup = tk.Toplevel(self)
-        self.popup.transient(self.winfo_toplevel())
-        self.popup.title(self.title_text + " · " + self.snapshots[key].label)
-        self.popup.bind("<Escape>", lambda e: e.widget.winfo_toplevel().destroy())
+        root = self.winfo_toplevel()
+        self.popup = tk.Frame(root, bg="#0B0F17")
+        self.popup.place(relwidth=1, relheight=1)
+        self.popup.lift()
+        self.popup.bind("<Button-1>", lambda event: self.popup.destroy())
+        panel = tk.Frame(self.popup, bg=BTN_BG)
+        panel.place(relx=.5, rely=.5, anchor="center")
+        def fit(event):
+            panel.place_configure(width=min(620, max(1, event.width-24)),
+                                  height=min(panel.winfo_reqheight(), max(1, event.height-24)))
+        self.popup.bind("<Configure>", fit)
+        bar = tk.Frame(panel, bg=BTN_BG)
+        bar.pack(fill="x")
+        tk.Button(bar, text="닫기  Esc", command=self.popup.destroy,
+                  bg=BTN_BG, fg=TEXT_PRIMARY, relief="flat").pack(side="right")
+        tk.Label(bar, text=self.title_text, bg=BTN_BG, fg=TEXT_PRIMARY).pack(side="left", padx=12)
+        self.popup.focus_set()
         self.popup_key = key
-        self.detail = WatcherCard(self.popup, self.snapshots[key].label, on_resume=self._on_resume)
+        self.detail = WatcherCard(panel, self.snapshots[key].label, on_resume=self._on_resume)
         self.detail.pack(fill="both", expand=True)
         self.detail.update_snapshot(self.snapshots[key])
-        self.popup.minsize(440, 1)
+        self.popup.bind("<Escape>", lambda event: self.popup.destroy())
 
     def _fit_cards(self, event=None):
         if not self.cards:
@@ -1356,7 +1369,6 @@ class DetailContentFrame(tk.Frame):
         show_raw_var: tk.BooleanVar,
         on_resume: Callable[[lp.RunEntry], None],
         on_close: Callable[[], None],
-        on_popout: Optional[Callable[[lp.RunEntry], None]] = None,
         on_toggle_raw: Optional[Callable[[], None]] = None,
         border_color: str = CARD_BORDER,
     ) -> None:
@@ -1371,7 +1383,6 @@ class DetailContentFrame(tk.Frame):
         self._show_raw_var = show_raw_var
         self._on_resume = on_resume
         self._on_close = on_close
-        self._on_popout = on_popout
         self._on_toggle_raw = on_toggle_raw
         self._current_run: Optional[lp.RunEntry] = None
         self._last_now: datetime = datetime.now()
@@ -1407,22 +1418,6 @@ class DetailContentFrame(tk.Frame):
             font=(FONT_FAMILY, 9),
             cursor="hand2",
         ).pack(side="right", padx=(6, 0))
-
-        if on_popout is not None:
-            tk.Button(
-                head,
-                text="↗ 새 창",
-                command=self._handle_popout,
-                bg=BTN_BG,
-                fg=TEXT_PRIMARY,
-                activebackground=BTN_ACTIVE,
-                activeforeground=TEXT_PRIMARY,
-                relief="flat",
-                padx=10,
-                pady=4,
-                font=(FONT_FAMILY, 9),
-                cursor="hand2",
-            ).pack(side="right", padx=(6, 0))
 
         self.resume_btn = tk.Button(
             head,
@@ -1506,10 +1501,6 @@ class DetailContentFrame(tk.Frame):
     def _handle_resume(self) -> None:
         if self._current_run and self._current_run.can_resume:
             self._on_resume(self._current_run)
-
-    def _handle_popout(self) -> None:
-        if self._current_run and self._on_popout:
-            self._on_popout(self._current_run)
 
     def _handle_raw_toggle(self) -> None:
         if self._on_toggle_raw:
@@ -1636,7 +1627,6 @@ class DetailOverlay(tk.Frame):
         master: tk.Tk,
         show_raw_var: tk.BooleanVar,
         on_resume: Callable[[lp.RunEntry], None],
-        on_popout: Callable[[lp.RunEntry], None],
         on_close: Callable[[], None],
         on_toggle_raw: Optional[Callable[[], None]] = None,
     ) -> None:
@@ -1650,7 +1640,6 @@ class DetailOverlay(tk.Frame):
             show_raw_var=show_raw_var,
             on_resume=on_resume,
             on_close=self.hide,
-            on_popout=on_popout,
             on_toggle_raw=on_toggle_raw,
             border_color=ACCENT_BLUE,
         )
@@ -1679,59 +1668,6 @@ class DetailOverlay(tk.Frame):
             self.place_forget()
             self._visible = False
             self._on_close()
-
-
-class DetailPopup(tk.Toplevel):
-    """'새 창' 버튼을 눌렀을 때 독립 창으로 띄우는 상세 정보 팝업."""
-
-    def __init__(
-        self,
-        master: tk.Tk,
-        show_raw_var: tk.BooleanVar,
-        on_resume: Callable[[lp.RunEntry], None],
-        on_close: Callable[[], None],
-        on_toggle_raw: Optional[Callable[[], None]] = None,
-    ) -> None:
-        super().__init__(master)
-        self.title("작업 상세 정보")
-        self.configure(bg=BG)
-        self.minsize(560, 360)
-        self.transient(master)
-        self._on_close = on_close
-
-        w, h = 800, 540
-        try:
-            mx = master.winfo_rootx()
-            my = master.winfo_rooty()
-            mw = max(master.winfo_width(), 900)
-            mh = max(master.winfo_height(), 600)
-            px = mx + (mw - w) // 2
-            py = my + (mh - h) // 2
-            self.geometry(f"{w}x{h}+{max(40, px)}+{max(40, py)}")
-        except tk.TclError:
-            self.geometry(f"{w}x{h}")
-
-        self.content = DetailContentFrame(
-            self,
-            show_raw_var=show_raw_var,
-            on_resume=on_resume,
-            on_close=self._handle_close,
-            on_popout=None,
-            on_toggle_raw=on_toggle_raw,
-            border_color=CARD_BORDER,
-        )
-        self.content.pack(fill="both", expand=True, padx=12, pady=12)
-
-        self.bind("<Escape>", lambda _e: self._handle_close())
-        self.protocol("WM_DELETE_WINDOW", self._handle_close)
-
-    def _handle_close(self) -> None:
-        self._on_close()
-        self.destroy()
-
-    def update_run(self, run: lp.RunEntry, now: datetime, run_key: Optional[str] = None) -> None:
-        self.title(f"작업 상세 — [{run.watcher_label}] {run.title}")
-        self.content.update_run(run, now, run_key)
 
 
 class UpdateProgressDialog(tk.Toplevel):
@@ -1908,8 +1844,6 @@ class WatcherViewerApp:
 
         self.detail_overlay: Optional[DetailOverlay] = None
         self.overlay_run_key: Optional[str] = None
-        self.detail_popup: Optional[DetailPopup] = None
-        self.popup_run_key: Optional[str] = None
         self.paned: Optional[tk.PanedWindow] = None
 
         self._configure_styles()
@@ -2302,7 +2236,6 @@ class WatcherViewerApp:
             self.root,
             show_raw_var=self.show_raw_var,
             on_resume=self._request_resume,
-            on_popout=self._popout_detail_window,
             on_close=self._on_overlay_closed,
             on_toggle_raw=self._save_ui_state,
         )
@@ -2354,12 +2287,6 @@ class WatcherViewerApp:
         self._closing = True
         self._cancel_all_timers()
         self._save_ui_state()
-        if self.detail_popup is not None:
-            try:
-                self.detail_popup.destroy()
-            except tk.TclError:
-                pass
-            self.detail_popup = None
         if self._update_dialog is not None:
             try:
                 self._update_dialog.destroy()
@@ -2821,7 +2748,7 @@ class WatcherViewerApp:
                 self.tree.selection_set(target_iid)
             self.selected_key = target_iid
 
-        self._refresh_detail_popup()
+        self._refresh_detail_overlay()
 
     def _on_select_row(self, _event: object) -> None:
         sel = self.tree.selection()
@@ -2878,32 +2805,7 @@ class WatcherViewerApp:
         self.overlay_run_key = key
         self.detail_overlay.show_run(run, self.last_refresh_now, key)
 
-    def _popout_detail_window(self, run: lp.RunEntry) -> None:
-        if self.detail_overlay and self.detail_overlay.is_open():
-            self.detail_overlay.hide()
-        self._open_detail_popup(run)
-
-    def _on_popup_closed(self) -> None:
-        self.detail_popup = None
-        self.popup_run_key = None
-
-    def _open_detail_popup(self, run: lp.RunEntry) -> None:
-        run_key = self._entry_key(run)
-        self.popup_run_key = run_key
-        if self.detail_popup is None or not self.detail_popup.winfo_exists():
-            self.detail_popup = DetailPopup(
-                self.root,
-                show_raw_var=self.show_raw_var,
-                on_resume=self._request_resume,
-                on_close=self._on_popup_closed,
-                on_toggle_raw=self._save_ui_state,
-            )
-        self.detail_popup.update_run(run, self.last_refresh_now, run_key)
-        self.detail_popup.deiconify()
-        self.detail_popup.lift()
-        self.detail_popup.focus_set()
-
-    def _refresh_detail_popup(self) -> None:
+    def _refresh_detail_overlay(self) -> None:
         if self.detail_overlay and self.detail_overlay.is_open() and self.overlay_run_key:
             run = self._key_to_run.get(self.overlay_run_key)
             if run is None:
@@ -2913,15 +2815,8 @@ class WatcherViewerApp:
                         break
             if run is not None:
                 self.detail_overlay.update_run(run, self.last_refresh_now, self.overlay_run_key)
-        if self.detail_popup is not None and self.detail_popup.winfo_exists() and self.popup_run_key:
-            run = self._key_to_run.get(self.popup_run_key)
-            if run is None:
-                for r in self.runs:
-                    if self._entry_key(r) == self.popup_run_key:
-                        run = r
-                        break
-            if run is not None:
-                self.detail_popup.update_run(run, self.last_refresh_now, self.popup_run_key)
+            else:
+                self.detail_overlay.hide()
 
     def _request_resume(self, run: lp.RunEntry) -> None:
         if not run.can_resume:

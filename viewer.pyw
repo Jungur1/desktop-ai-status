@@ -1210,7 +1210,9 @@ class EngineColumn(tk.Frame):
             run = snap.current_run or (snap.pending_runs[0] if snap.pending_runs else snap.latest_run)
             task = " ".join(run.title.split()) if run else ""
             if tiny:
-                self.queue_menu.entryconfigure(idx, label=f"{snap.label}  {task}".rstrip())
+                self.queue_menu.entryconfigure(2 * idx, label=f"{snap.label}  {task}".rstrip())
+                self.queue_menu.entryconfigure(2 * idx + 1, state=card.resume_btn["state"],
+                                               label=f'{snap.label}  {card.resume_btn["text"]}')
                 card.place_forget()
                 button.place_forget()
                 continue
@@ -1218,7 +1220,11 @@ class EngineColumn(tk.Frame):
             visible, hidden = (button, card) if compact else (card, button)
             hidden.place_forget()
             if compact:
-                width = max(20, self.inner.winfo_width() - 34)
+                card.quick.configure(**{k: card.resume_btn[k] for k in ("state", "text", "bg", "fg")})
+                action_width = card.quick.winfo_reqwidth()
+                card.quick.place(relx=1, rely=.5, anchor="e", x=-5, width=action_width,
+                                 height=min(slot - 6, card.quick.winfo_reqheight()))
+                width = max(20, self.inner.winfo_width() - 34 - action_width)
                 small = self.summary_font.metrics("linespace")
                 large = self.task_font.metrics("linespace")
                 available = slot - 10
@@ -1293,6 +1299,7 @@ class EngineColumn(tk.Frame):
                     card = WatcherCard(self.inner, snap.label, on_resume=self._on_resume)
                     show = lambda k=snap.card_key: self._show_card(k)
                     menu.add_command(label=snap.label, command=show)
+                    menu.add_command(label="이어받기", command=card._handle_resume_click)
                     button = tk.Frame(self.inner, bg=CARD_BG, cursor="hand2", takefocus=True,
                                       height=self.summary_font.metrics("linespace") + 8,
                                       highlightthickness=1, highlightbackground=PANEL_BG,
@@ -1303,6 +1310,8 @@ class EngineColumn(tk.Frame):
                         widget.bind("<ButtonRelease-1>", lambda event, open_card=show: open_card())
                     for key_event in ("<Return>", "<space>"):
                         button.bind(key_event, lambda event, open_card=show: open_card())
+                    card.quick = tk.Button(button, command=card._handle_resume_click,
+                                           font=self.summary_font, relief="flat", padx=4, pady=2)
                     self.summaries[snap.card_key] = button
                     self.cards[snap.card_key] = card
 

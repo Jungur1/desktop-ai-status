@@ -1689,13 +1689,6 @@ def _merge_codex_extra_runs(
     first = q_specs[0]
     label = str(first["base_label"])
     extra_runs = [r for r in build_inbox_owned_runs(inbox_data, "codex", label, now) if r.req_filename not in logged]
-    any_running = any(
-        r.status == "진행중" for sp in q_specs for r in sp["runs"]  # type: ignore[attr-defined]
-    ) or any(r.status == "진행중" for r in extra_runs)
-    if codex_status is not None and not any_running:
-        sess = build_codex_session_run(codex_status, label, now)
-        if sess is not None:
-            extra_runs.append(sess)
     for r in extra_runs:
         owner_line = next((d for d in r.detail_lines if d.startswith("담당: ")), "")
         mq = re.match(r"^담당: codex[-_][qQ]?(\d+)$", owner_line, re.IGNORECASE)
@@ -1708,6 +1701,30 @@ def _merge_codex_extra_runs(
         if r.status == "진행중" and r.req_filename:
             running_filenames.add(r.req_filename)
         all_runs.append(r)
+
+
+    if not codex_status or not codex_status.active:
+        return
+    target = None
+    if codex_status.session_cwd:
+        root = Path(str(first.get("root_dir", Path.home() / "inbox-watcher-codex")))
+        workspace = Path(_load_watcher_config(root).get("workspaceRoot") or root / "workspaces")
+        cwd = Path(codex_status.session_cwd)
+        if cwd.is_relative_to(workspace):
+            parts = cwd.relative_to(workspace).parts
+            if parts:
+                target = by_tag.get(parts[0].lower())
+    # Only suppress a known session when its own queue already has a running request.
+    for sp in ([target] if target else q_specs):
+        if any(run.status == "진행중" for run in sp["runs"]):
+            return
+    target = target or first
+    sess = build_codex_session_run(codex_status, label, now)
+    if sess is not None:
+        sess.queue_tag = str(target["queue_tag"])
+        target["runs"] = list(target["runs"]) + [sess]
+        target["exists"] = True
+        all_runs.append(sess)
 
 
 def build_codex_session_run(status: "eu.CodexStatus", label: str, now: datetime) -> Optional[RunEntry]:

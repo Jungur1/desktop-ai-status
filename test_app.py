@@ -397,6 +397,19 @@ class TestCodexEngine(unittest.TestCase):
         codex = next(d for d in cfg_mod.default_watcher_defs() if d["id"] == "codex")
         self.assertEqual(codex["queues"], ["q1", "q2", "q3"])
 
+    def test_session_queue_from_workspace(self):
+        from engine_usage import CodexStatus
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            specs = [dict(root_dir=root, base_label="Codex", queue_tag=q, runs=[], extra=[])
+                     for q in ("q1", "q2", "q3")]
+            runs = []
+            for folder in ("elsewhere", "workspaces/q2", "workspaces/Q3/project", "workspaces/q2"):
+                status = CodexStatus(active=True, session_cwd=str(root / folder))
+                lp._merge_codex_extra_runs(specs, {}, status, datetime.now(), set(), runs)
+            self.assertEqual([r.queue_tag for r in runs], ["q1", "q2", "q3"])
+            self.assertEqual([s["runs"] for s in specs], [[r] for r in runs])
+
     def test_codex_extra_runs_attach_to_queue_cards(self) -> None:
         now = datetime(2026, 12, 16, 12, 0, 0)
         with tempfile.TemporaryDirectory() as td:

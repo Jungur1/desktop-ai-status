@@ -1206,7 +1206,11 @@ class EngineColumn(tk.Frame):
             self.selector.place_forget()
         for idx, (key, card) in enumerate(self.cards.items()):
             button = self.summaries[key]
+            snap = self.snapshots[key]
+            run = snap.current_run or (snap.pending_runs[0] if snap.pending_runs else snap.latest_run)
+            task = " ".join(run.title.split()) if run else ""
             if tiny:
+                self.queue_menu.entryconfigure(idx, label=f"{snap.label}  {task}".rstrip())
                 card.place_forget()
                 button.place_forget()
                 continue
@@ -1214,14 +1218,16 @@ class EngineColumn(tk.Frame):
             visible, hidden = (button, card) if compact else (card, button)
             hidden.place_forget()
             if compact:
-                snap = self.snapshots[key]
                 title = snap.label + "   " + card.badge_lbl.cget("text") + "   ›"
-                lines = (slot - 8) // max(1, button.winfo_reqheight())
-                width = max(1, self.inner.winfo_width() - 32)
+                lines = 1 + (slot - 2 - button.winfo_reqheight()) // self.summary_font.metrics("linespace")
+                width = max(1, self.inner.winfo_width() - 36)
+                if lines == 1 and task:
+                    queue = snap.queue_tag.upper() or snap.label
+                    title = fit_text_lines(f"{queue} {snap.state_label} · {task}", self.measure, width, 1)
                 for label in (card.req_lbl, card.stage_lbl, card.eta_lbl):
                     if lines < 2:
                         break
-                    value = " ".join(label.full_text().split())
+                    value = task if label is card.req_lbl and task else " ".join(label.full_text().split())
                     if value:
                         title += "\n" + fit_text_lines(value, self.measure, width, 1)
                         lines -= 1
@@ -1260,7 +1266,7 @@ class EngineColumn(tk.Frame):
                 self.measure = self.summary_font.measure
                 self.selector = tk.Menubutton(self.inner, text=f"큐 {len(keys)}개 보기 ▾",
                                               bg=CARD_BG, fg=TEXT_PRIMARY)
-                menu = tk.Menu(self.selector, tearoff=False)
+                self.queue_menu = menu = tk.Menu(self.selector, tearoff=False)
                 self.selector.configure(menu=menu)
                 for snap in snapshots:
                     card = WatcherCard(self.inner, snap.label, on_resume=self._on_resume)

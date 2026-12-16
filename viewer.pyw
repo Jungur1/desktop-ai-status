@@ -1130,21 +1130,11 @@ class EngineColumn(tk.Frame):
         body = tk.Frame(self, bg=PANEL_BG)
         body.pack(fill="both", expand=True)
 
-        self.canvas = tk.Canvas(body, bg=PANEL_BG, highlightthickness=0, bd=0)
-        self.vsb = ttk.Scrollbar(
-            body,
-            orient="vertical",
-            command=self.canvas.yview,
-            style="Dark.Vertical.TScrollbar",
-        )
-        self.canvas.configure(yscrollcommand=self.vsb.set)
-        self.canvas.pack(side="left", fill="both", expand=True)
-
-        self.inner = tk.Frame(self.canvas, bg=PANEL_BG)
-        self._window_id = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
-
-        self.inner.bind("<Configure>", self._on_inner_configure)
-        self.canvas.bind("<Configure>", self._on_canvas_configure)
+        self.inner = body
+        self.summaries = {}
+        self.popup = None
+        self.selector = None
+        body.bind("<Configure>", self._fit_cards)
         self.empty_lbl: Optional[tk.Label] = None
 
     def _on_usage_resize(self, event: tk.Event) -> None:
@@ -1190,46 +1180,68 @@ class EngineColumn(tk.Frame):
         # 막대 자리는 모든 열에 항상 두고, 사용률이 없으면 비워 둔다(열 머리글 높이 통일)
         self._draw_usage_bar()
 
-    def _update_scroll_state(self) -> None:
-        bbox = self.canvas.bbox("all")
-        if not bbox:
+    def _show_card(self, key):
+        if self.popup and self.popup.winfo_exists():
+            self.popup.destroy()
+        self.popup = tk.Toplevel(self)
+        self.popup.transient(self.winfo_toplevel())
+        self.popup.title(self.title_text + " · " + self.snapshots[key].label)
+        self.popup.bind("<Escape>", lambda e: e.widget.winfo_toplevel().destroy())
+        self.popup_key = key
+        self.detail = WatcherCard(self.popup, self.snapshots[key].label, on_resume=self._on_resume)
+        self.detail.pack(fill="both", expand=True)
+        self.detail.update_snapshot(self.snapshots[key])
+        self.popup.minsize(440, 1)
+
+    def _fit_cards(self, event=None):
+        if not self.cards:
             return
-        self.canvas.configure(scrollregion=bbox)
-        content_h = bbox[3] - bbox[1]
-        view_h = self.canvas.winfo_height()
-        if view_h > 1 and content_h > view_h + 2:
-            if not self.vsb.winfo_ismapped():
-                self.vsb.pack(side="right", fill="y")
+        height = self.inner.winfo_height()
+        count = len(self.cards)
+        slot = height // count
+        tiny = slot < max(b.winfo_reqheight() for b in self.summaries.values()) + 2
+        if tiny:
+            self.selector.place(x=4, y=0, relwidth=1, width=-8, height=height)
         else:
-            if self.vsb.winfo_ismapped():
-                self.vsb.pack_forget()
-            self.canvas.yview_moveto(0.0)
-
-    def _on_inner_configure(self, _event: tk.Event) -> None:
-        self._update_scroll_state()
-
-    def _on_canvas_configure(self, event: tk.Event) -> None:
-        self.canvas.itemconfigure(self._window_id, width=event.width)
-        self._update_scroll_state()
-
-    def scroll_by_wheel(self, delta: int) -> None:
-        bbox = self.canvas.bbox("all")
-        if not bbox:
-            return
-        content_h = bbox[3] - bbox[1]
-        view_h = self.canvas.winfo_height()
-        if content_h <= view_h + 2:
-            return
-        step = -1 if delta > 0 else 1
-        self.canvas.yview_scroll(step * 2, "units")
+            self.selector.place_forget()
+        for idx, (key, card) in enumerate(self.cards.items()):
+            button = self.summaries[key]
+            if tiny:
+                card.place_forget()
+                button.place_forget()
+                continue
+            compact = slot < card.winfo_reqheight() + 6
+            visible, hidden = (button, card) if compact else (card, button)
+            hidden.place_forget()
+            if compact:
+                snap = self.snapshots[key]
+                title = snap.label + "   " + card.badge_lbl.cget("text") + "   ›"
+                lines = (slot - 8) // max(1, button.winfo_reqheight())
+                width = max(1, self.inner.winfo_width() - 32)
+                for label in (card.req_lbl, card.stage_lbl, card.eta_lbl):
+                    if lines < 2:
+                        break
+                    value = " ".join(label.full_text().split())
+                    if value:
+                        title += "\n" + fit_text_lines(value, self.measure, width, 1)
+                        lines -= 1
+                button.configure(text=title, fg=card.badge_lbl.cget("fg"))
+            visible.place(x=5, y=idx * slot + 1, relwidth=1, width=-10, height=slot - 2)
 
     def sync_snapshots(self, snapshots: List[lp.WatcherSnapshot]) -> Dict[str, WatcherCard]:
-        keys = [s.card_key for s in snapshots]
+        self.snapshots = {s.card_key: s for s in snapshots}
+        keys = list(self.snapshots)
+        if self.popup and self.popup.winfo_exists():
+            if self.popup_key in self.snapshots:
+                self.detail.update_snapshot(self.snapshots[self.popup_key])
+            else:
+                self.popup.destroy()
         structure_changed = list(self.cards.keys()) != keys or (not snapshots and self.empty_lbl is None)
         if structure_changed:
             for child in self.inner.winfo_children():
                 child.destroy()
             self.cards.clear()
+            self.summaries.clear()
             self.empty_lbl = None
 
             if not snapshots:
@@ -1243,10 +1255,21 @@ class EngineColumn(tk.Frame):
                 )
                 self.empty_lbl.pack(fill="x", padx=10)
             else:
-                for idx, snap in enumerate(snapshots):
+                import tkinter.font as font
+                self.summary_font = font.Font(root=self, family=FONT_FAMILY, size=9)
+                self.measure = self.summary_font.measure
+                self.selector = tk.Menubutton(self.inner, text=f"큐 {len(keys)}개 보기 ▾",
+                                              bg=CARD_BG, fg=TEXT_PRIMARY)
+                menu = tk.Menu(self.selector, tearoff=False)
+                self.selector.configure(menu=menu)
+                for snap in snapshots:
                     card = WatcherCard(self.inner, snap.label, on_resume=self._on_resume)
-                    bottom_pad = 6 if idx == len(snapshots) - 1 else 0
-                    card.pack(fill="x", padx=6, pady=(6, bottom_pad))
+                    show = lambda k=snap.card_key: self._show_card(k)
+                    menu.add_command(label=snap.label, command=show)
+                    self.summaries[snap.card_key] = tk.Button(
+                        self.inner, command=show, font=self.summary_font, height=1,
+                        bg=CARD_BG, activebackground=ACCENT_BLUE_BG, activeforeground=TEXT_PRIMARY,
+                        relief="flat", anchor="w", justify="left", padx=8, pady=0, cursor="hand2")
                     self.cards[snap.card_key] = card
 
         self.update_usage(snapshots[0].engine_usage if snapshots else None)
@@ -1277,7 +1300,7 @@ class EngineColumn(tk.Frame):
             self.count_lbl.config(text=h_sig[0], bg=h_sig[1], fg=h_sig[2])
 
         if any_card_changed:
-            self._update_scroll_state()
+            self.inner.after_idle(self._fit_cards)
         return self.cards
 
 
@@ -1428,15 +1451,7 @@ class DetailContentFrame(tk.Frame):
             pady=10,
             state="disabled",
         )
-        d_vsb = ttk.Scrollbar(
-            text_box_wrap,
-            orient="vertical",
-            command=self.detail_text.yview,
-            style="Dark.Vertical.TScrollbar",
-        )
-        self.detail_text.configure(yscrollcommand=d_vsb.set)
         self.detail_text.pack(side="left", fill="both", expand=True)
-        d_vsb.pack(side="right", fill="y")
 
         self.bind("<Configure>", self._on_resize)
 
@@ -2113,7 +2128,6 @@ class WatcherViewerApp:
             col_widget.grid(row=0, column=col_idx, sticky="nsew", padx=col_padx)
             self.engine_columns[col_spec["id"]] = col_widget
 
-        self.root.bind_all("<MouseWheel>", self._on_mousewheel)
 
         # 3-B. 하단 작업 내역
         history_wrap = tk.Frame(paned, bg=BG)
@@ -2232,10 +2246,7 @@ class WatcherViewerApp:
         self.tree.tag_configure("제외", foreground=TEXT_MUTED)
         self.tree.tag_configure("안내", foreground=TEXT_MUTED)
 
-        vsb = ttk.Scrollbar(table_wrap, orient="vertical", command=self.tree.yview, style="Dark.Vertical.TScrollbar")
-        self.tree.configure(yscrollcommand=vsb.set)
         self.tree.pack(side="left", fill="both", expand=True)
-        vsb.pack(side="right", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self._on_select_row)
         self.tree.bind("<Button-1>", self._on_tree_click)
         self.tree.bind("<Return>", self._on_tree_return)
@@ -2559,16 +2570,6 @@ class WatcherViewerApp:
     def _on_root_escape(self, _event: tk.Event) -> None:
         if self.detail_overlay and self.detail_overlay.is_open():
             self.detail_overlay.hide()
-
-    def _on_mousewheel(self, event: tk.Event) -> None:
-        if self.detail_overlay and self.detail_overlay.is_open():
-            return
-        widget = getattr(event, "widget", None)
-        while widget is not None:
-            if isinstance(widget, EngineColumn):
-                widget.scroll_by_wheel(event.delta)
-                return
-            widget = getattr(widget, "master", None)
 
     def _toggle_topmost(self) -> None:
         self.root.attributes("-topmost", bool(self.topmost_var.get()))

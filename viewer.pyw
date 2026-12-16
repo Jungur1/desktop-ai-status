@@ -91,7 +91,7 @@ ENGINE_COLUMNS = [
 
 FONT_FAMILY = "맑은 고딕"
 # 열·카드 레이아웃 통일 기준 (v1.2.0): 내용 길이와 상관없이 모든 열·카드를 같은 크기로 그린다
-CARD_REQ_LINES = 1
+CARD_REQ_LINES = 2
 CARD_STAGE_LINES = 2
 CARD_ETA_LINES = 2
 USAGE_HEADLINE_LINES = 1
@@ -749,16 +749,16 @@ class WatcherCard(tk.Frame):
         )
         self.badge_lbl.pack(side="right")
 
-        # 카드 높이 통일: 요청 1줄 · 단계 2줄 · 예상 2줄 · 충돌 경고 1줄을 항상 같은 높이로 잡는다
+        # 카드 높이 통일: 요청 2줄 · 단계 2줄 · 예상 2줄 · 충돌 경고 1줄을 항상 같은 높이로 잡는다
         self.req_lbl = FixedLinesLabel(
             self,
             max_lines=CARD_REQ_LINES,
             text="처리 중인 요청 없음",
             bg=CARD_BG,
             fg=TEXT_PRIMARY,
-            font=(FONT_FAMILY, 9, "bold"),
+            font=(FONT_FAMILY, 12, "bold"),
         )
-        self.req_lbl.pack(fill="x", pady=(4, 1))
+        self.req_lbl.pack(fill="x", pady=(7, 4))
 
         self.stage_lbl = FixedLinesLabel(
             self,
@@ -1218,20 +1218,41 @@ class EngineColumn(tk.Frame):
             visible, hidden = (button, card) if compact else (card, button)
             hidden.place_forget()
             if compact:
-                title = snap.label + "   " + card.badge_lbl.cget("text") + "   ›"
-                lines = 1 + (slot - 2 - button.winfo_reqheight()) // self.summary_font.metrics("linespace")
-                width = max(1, self.inner.winfo_width() - 36)
-                if lines == 1 and task:
-                    queue = snap.queue_tag.upper() or snap.label
-                    title = fit_text_lines(f"{queue} {snap.state_label} · {task}", self.measure, width, 1)
-                for label in (card.req_lbl, card.stage_lbl, card.eta_lbl):
-                    if lines < 2:
-                        break
-                    value = task if label is card.req_lbl and task else " ".join(label.full_text().split())
-                    if value:
-                        title += "\n" + fit_text_lines(value, self.measure, width, 1)
-                        lines -= 1
-                button.configure(text=title, fg=card.badge_lbl.cget("fg"))
+                width = max(20, self.inner.winfo_width() - 34)
+                small = self.summary_font.metrics("linespace")
+                large = self.task_font.metrics("linespace")
+                available = slot - 10
+                queue = snap.queue_tag.upper() or snap.label
+                status = card.badge_lbl.cget("text")
+                heading = task or card.req_lbl.full_text()
+                rows = []
+                if available < small + large + 4:
+                    face = self.task_font if available >= large else self.summary_font
+                    rows.append((f"{queue} {snap.state_label} · {heading}", face, TEXT_PRIMARY))
+                else:
+                    rows.append((f"{snap.label}   {status}   ›", self.summary_font, card.badge_lbl.cget("fg")))
+                    remaining = available - small - 4
+                    name = fit_text_lines(heading, self.task_font.measure, width,
+                                          2 if remaining >= large * 2 + 4 else 1)
+                    for line in name.split("\n"):
+                        rows.append((line, self.task_font, TEXT_PRIMARY))
+                        remaining -= large + 4
+                    for label in (card.stage_lbl, card.eta_lbl):
+                        value = " ".join(label.full_text().split())
+                        if value and remaining >= small:
+                            rows.append((value, self.summary_font, TEXT_MUTED))
+                            remaining -= small + 4
+                total = sum(face.metrics("linespace") + 4 for _, face, _ in rows) - 4
+                y = (slot - 2 - total) // 2
+                for index, label in enumerate(button.rows):
+                    if index >= len(rows):
+                        label.place_forget()
+                        continue
+                    value, face, color = rows[index]
+                    h = face.metrics("linespace")
+                    label.configure(text=fit_text_lines(value, face.measure, width, 1), font=face, fg=color)
+                    label.place(x=10, y=y, width=width, height=h)
+                    y += h + 4
             visible.place(x=5, y=idx * slot + 1, relwidth=1, width=-10, height=slot - 2)
 
     def sync_snapshots(self, snapshots: List[lp.WatcherSnapshot]) -> Dict[str, WatcherCard]:
@@ -1263,7 +1284,7 @@ class EngineColumn(tk.Frame):
             else:
                 import tkinter.font as font
                 self.summary_font = font.Font(root=self, family=FONT_FAMILY, size=9)
-                self.measure = self.summary_font.measure
+                self.task_font = font.Font(root=self, family=FONT_FAMILY, size=12, weight="bold")
                 self.selector = tk.Menubutton(self.inner, text=f"큐 {len(keys)}개 보기 ▾",
                                               bg=CARD_BG, fg=TEXT_PRIMARY)
                 self.queue_menu = menu = tk.Menu(self.selector, tearoff=False)
@@ -1272,10 +1293,17 @@ class EngineColumn(tk.Frame):
                     card = WatcherCard(self.inner, snap.label, on_resume=self._on_resume)
                     show = lambda k=snap.card_key: self._show_card(k)
                     menu.add_command(label=snap.label, command=show)
-                    self.summaries[snap.card_key] = tk.Button(
-                        self.inner, command=show, font=self.summary_font, height=1,
-                        bg=CARD_BG, activebackground=ACCENT_BLUE_BG, activeforeground=TEXT_PRIMARY,
-                        relief="flat", anchor="w", justify="left", padx=8, pady=0, cursor="hand2")
+                    button = tk.Frame(self.inner, bg=CARD_BG, cursor="hand2", takefocus=True,
+                                      height=self.summary_font.metrics("linespace") + 8,
+                                      highlightthickness=1, highlightbackground=PANEL_BG,
+                                      highlightcolor=TEXT_PRIMARY)
+                    button.rows = [tk.Label(button, bg=CARD_BG, anchor="w", bd=0, padx=0, pady=0)
+                                   for _ in range(5)]
+                    for widget in [button, *button.rows]:
+                        widget.bind("<ButtonRelease-1>", lambda event, open_card=show: open_card())
+                    for key_event in ("<Return>", "<space>"):
+                        button.bind(key_event, lambda event, open_card=show: open_card())
+                    self.summaries[snap.card_key] = button
                     self.cards[snap.card_key] = card
 
         self.update_usage(snapshots[0].engine_usage if snapshots else None)

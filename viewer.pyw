@@ -96,9 +96,7 @@ CARD_STAGE_LINES = 2
 CARD_ETA_LINES = 2
 USAGE_HEADLINE_LINES = 1
 USAGE_DETAIL_LINES = 2
-POLL_ACTIVE_MS = 2000
-POLL_PENDING_MS = 4000
-POLL_IDLE_MS = 10000
+POLL_MS = 2000
 MIN_MANUAL_REFRESH_MS = 320
 REFRESH_DONE_BTN_MS = 1400
 REFRESH_ERROR_BTN_MS = 1800
@@ -1835,7 +1833,6 @@ class WatcherViewerApp:
         self.user_pinned = False
         self.resume_col_id = "#9"
         self.last_refresh_now = datetime.now()
-        self._current_poll_ms = POLL_IDLE_MS
 
         # 비동기 스캔·병합 상태
         self._scan_lock = threading.Lock()
@@ -2348,20 +2345,13 @@ class WatcherViewerApp:
             self._is_hidden_or_minimized = False
             self._request_async_scan(manual=False, force_inbox=True)
 
-    # ---------- 비동기 스캔·적응형 폴링 ----------
+    # ---------- 비동기 스캔·고정 폴링 ----------
 
     def _refresh_sync_once(self) -> None:
         now = datetime.now()
         self.last_refresh_now = now
         snapshots, runs = lp.collect_all(now=now, force_inbox_refresh=True, history_limit=self.history_limit)
         self._apply_refresh_result(now, snapshots, runs)
-
-    def _compute_next_poll_ms(self, snapshots: List[lp.WatcherSnapshot]) -> int:
-        if any(s.running for s in snapshots):
-            return POLL_ACTIVE_MS
-        if any(s.pending_runs for s in snapshots):
-            return POLL_PENDING_MS
-        return POLL_IDLE_MS
 
     def _schedule_next_tick(self) -> None:
         if self._closing or self._check_only or self._is_hidden_or_minimized:
@@ -2371,7 +2361,7 @@ class WatcherViewerApp:
                 self.root.after_cancel(self._tick_after_id)
             except tk.TclError:
                 pass
-        self._tick_after_id = self.root.after(self._current_poll_ms, self._on_poll_tick)
+        self._tick_after_id = self.root.after(POLL_MS, self._on_poll_tick)
 
     def _on_poll_tick(self) -> None:
         self._tick_after_id = None
@@ -2617,7 +2607,6 @@ class WatcherViewerApp:
         self.last_refresh_now = now
         self.snapshots = snapshots
         self.runs = runs
-        self._current_poll_ms = self._compute_next_poll_ms(snapshots)
         self._sync_engine_columns(snapshots)
 
         eng_summary = lp.summarize_engine_duration_stats(snapshots)
@@ -2638,7 +2627,7 @@ class WatcherViewerApp:
 
         running_count = sum(1 for s in snapshots if s.running)
         pending_count = sum(len(s.pending_runs) for s in snapshots)
-        sec_str = f"{self._current_poll_ms // 1000}초"
+        sec_str = f"{POLL_MS // 1000}초"
         if running_count > 0 and pending_count > 0:
             self._set_live_label(f"● {running_count}개 큐 진행 중 · 대기 {pending_count}건 ({sec_str} 갱신)", ACCENT_BLUE)
         elif running_count > 0:
@@ -2646,7 +2635,7 @@ class WatcherViewerApp:
         elif pending_count > 0:
             self._set_live_label(f"● 대기 요청 {pending_count}건 · 감시 중 ({sec_str} 갱신)", ACCENT_PURPLE)
         else:
-            self._set_live_label(f"● {len(snapshots)}개 큐 대기 중 (절전 {sec_str} 갱신)", ACCENT_GREEN)
+            self._set_live_label(f"● {len(snapshots)}개 큐 대기 중 ({sec_str} 갱신)", ACCENT_GREEN)
 
         self.updated_lbl.config(text=f"마지막 갱신: {now.strftime('%H:%M:%S')}")
         self._populate_table()

@@ -316,6 +316,15 @@ def launch_resume_terminal(run: lp.RunEntry) -> Tuple[bool, str]:
         return False, f"터미널을 열지 못했습니다: {exc}"
 
 
+def queue_task_text(snap: lp.WatcherSnapshot) -> str:
+    if snap.state_label == "대기":
+        return "대기 중"
+    run = snap.current_run or (snap.pending_runs[0] if snap.pending_runs else None)
+    if not run and snap.state_label == "확인필요":
+        run = snap.latest_run
+    return " ".join(run.title.split()) if run else ""
+
+
 def fit_text_lines(text: str, measure: Callable[[str], int], width_px: int, max_lines: int) -> str:
     """text를 width_px 안에 줄바꿈해 최대 max_lines 줄로 자른다(넘치면 마지막 줄 끝에 …).
 
@@ -902,8 +911,8 @@ class WatcherCard(tk.Frame):
             eta_text, eta_fg = basis_line, TEXT_DIM
         else:
             border_color = CARD_BORDER
-            if snap.latest_run:
-                req_text, req_fg = "대기 중 (처리 중인 작업 없음)", TEXT_MUTED
+            if snap.state_label == "대기" or snap.latest_run:
+                req_text, req_fg = "대기 중", TEXT_MUTED
                 stage_text, stage_fg = "새 요청을 기다리는 중 · 작업 내역은 하단 목록 참조", TEXT_DIM
             else:
                 req_text, req_fg = "작업 기록 없음", TEXT_MUTED
@@ -1239,8 +1248,7 @@ class EngineColumn(tk.Frame):
         for idx, (key, card) in enumerate(self.cards.items()):
             button = self.summaries[key]
             snap = self.snapshots[key]
-            run = snap.current_run or (snap.pending_runs[0] if snap.pending_runs else snap.latest_run)
-            task = " ".join(run.title.split()) if run and run.status != "실패" else ""
+            task = queue_task_text(snap)
             if tiny:
                 self.queue_menu.entryconfigure(2 * idx, label=f"{snap.label}  {task}".rstrip())
                 self.queue_menu.entryconfigure(2 * idx + 1, state=card.resume_btn["state"],

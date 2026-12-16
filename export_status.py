@@ -126,6 +126,18 @@ def build_status_payload(
     )
     recent = [_serialize_recent(r) for r in recent_candidates[:recent_limit]]
 
+    usage: Dict[str, Any] = {}
+    for snap in snapshots:
+        u = snap.engine_usage
+        if u is None or snap.watcher_id in usage:
+            continue
+        usage[snap.watcher_id] = {
+            "headline": u.headline,
+            "detail": u.detail,
+            "level": u.level,
+            "percent": round(u.bar_percent, 1) if u.bar_percent is not None else None,
+        }
+
     hostname = os.environ.get("COMPUTERNAME") or socket.gethostname()
     summary = {
         "total_queues": len(queues),
@@ -142,6 +154,7 @@ def build_status_payload(
         "hostname": hostname,
         "summary": summary,
         "queues": queues,
+        "usage": usage,
         "recent": recent,
     }
 

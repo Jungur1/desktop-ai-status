@@ -52,6 +52,8 @@ ACCENT_CORAL = "#F08A5D"
 ACCENT_CORAL_BG = "#332015"
 ACCENT_VIOLET = "#A78BFA"
 ACCENT_VIOLET_BG = "#241B3D"
+ACCENT_TEAL = "#2DD4BF"
+ACCENT_TEAL_BG = "#0E2E2B"
 BTN_BG = "#243044"
 BTN_ACTIVE = "#32425D"
 
@@ -69,6 +71,13 @@ ENGINE_COLUMNS = [
         "subtitle": "Q1~Q3",
         "accent": ACCENT_CORAL,
         "accent_bg": ACCENT_CORAL_BG,
+    },
+    {
+        "id": "codex",
+        "title": "codex",
+        "subtitle": "요청함·세션",
+        "accent": ACCENT_TEAL,
+        "accent_bg": ACCENT_TEAL_BG,
     },
     {
         "id": "qwen",
@@ -890,6 +899,20 @@ def draw_engine_icon(canvas: tk.Canvas, engine_id: str, size: int = 28) -> None:
         canvas.create_line(cx - r_diag, cy - r_diag, cx + r_diag, cy + r_diag, fill="#FDBA74", width=1.8, capstyle="round")
         canvas.create_line(cx + r_diag, cy - r_diag, cx - r_diag, cy + r_diag, fill="#FDBA74", width=1.8, capstyle="round")
         canvas.create_oval(cx - 2.2, cy - 2.2, cx + 2.2, cy + 2.2, fill="#FFF7ED", outline="")
+    elif engine_id == "codex":
+        canvas.create_polygon(
+            _rounded_rect_points(pad + 1, pad + 1, s - pad - 1, s - pad - 1, s * 0.22),
+            smooth=True,
+            fill=ACCENT_TEAL_BG,
+            outline=ACCENT_TEAL,
+            width=1.8,
+        )
+        # 터미널 프롬프트 ">_" 모양
+        canvas.create_line(
+            s * 0.27, s * 0.34, s * 0.45, s * 0.50, s * 0.27, s * 0.66,
+            fill=ACCENT_TEAL, width=2.3, capstyle="round", joinstyle="round",
+        )
+        canvas.create_line(s * 0.52, s * 0.68, s * 0.74, s * 0.68, fill="#CCFBF1", width=2.2, capstyle="round")
     else:
         cx, cy, rx, ry = s * 0.50, s * 0.50, s * 0.43, s * 0.43
         pts = [
@@ -974,6 +997,37 @@ class EngineColumn(tk.Frame):
         )
         self.count_lbl.pack(side="right")
 
+        # 사용량 줄: 한도/오늘 작업량 요약 + (사용률이 있으면) 막대
+        usage = tk.Frame(self, bg=CARD_BG, padx=10)
+        usage.pack(fill="x")
+        self.usage_frame = usage
+        self.usage_lbl = tk.Label(
+            usage,
+            text="사용량 확인 중…",
+            bg=CARD_BG,
+            fg=TEXT_MUTED,
+            font=(FONT_FAMILY, 8, "bold"),
+            anchor="w",
+            justify="left",
+        )
+        self.usage_lbl.pack(fill="x")
+        self.usage_bar = tk.Canvas(usage, height=4, bg=CARD_BG, highlightthickness=0, bd=0)
+        self.usage_detail_lbl = tk.Label(
+            usage,
+            text="",
+            bg=CARD_BG,
+            fg=TEXT_DIM,
+            font=(FONT_FAMILY, 8),
+            anchor="w",
+            justify="left",
+        )
+        self.usage_detail_lbl.pack(fill="x", pady=(0, 6))
+        self.usage_bar.bind("<Configure>", lambda _e: self._draw_usage_bar())
+        usage.bind("<Configure>", self._on_usage_resize)
+        self._usage_sig: Optional[Tuple[Any, ...]] = None
+        self._usage_pct: Optional[float] = None
+        self._usage_color = accent
+
         tk.Frame(self, bg=CARD_BORDER, height=1).pack(fill="x")
 
         body = tk.Frame(self, bg=PANEL_BG)
@@ -995,6 +1049,51 @@ class EngineColumn(tk.Frame):
         self.inner.bind("<Configure>", self._on_inner_configure)
         self.canvas.bind("<Configure>", self._on_canvas_configure)
         self.empty_lbl: Optional[tk.Label] = None
+
+    def _on_usage_resize(self, event: tk.Event) -> None:
+        wrap = max(120, event.width - 20)
+        if int(self.usage_lbl.cget("wraplength")) != wrap:
+            self.usage_lbl.config(wraplength=wrap)
+            self.usage_detail_lbl.config(wraplength=wrap)
+
+    def _draw_usage_bar(self) -> None:
+        c = self.usage_bar
+        c.delete("all")
+        if self._usage_pct is None:
+            return
+        w = max(1, c.winfo_width())
+        h = int(c.cget("height"))
+        c.create_rectangle(0, 0, w, h, fill="#243044", outline="")
+        fill_w = int(w * max(0.0, min(100.0, self._usage_pct)) / 100.0)
+        if fill_w > 0:
+            c.create_rectangle(0, 0, fill_w, h, fill=self._usage_color, outline="")
+
+    def update_usage(self, usage: Optional[Any]) -> None:
+        sig = usage.signature if usage is not None else None
+        if sig == self._usage_sig:
+            return
+        self._usage_sig = sig
+        if usage is None:
+            self.usage_lbl.config(text="사용량 정보 없음", fg=TEXT_DIM)
+            self.usage_detail_lbl.config(text="")
+            self._usage_pct = None
+        else:
+            level = getattr(usage, "level", "ok")
+            fg = {
+                "limit": ACCENT_RED,
+                "warn": ACCENT_AMBER,
+                "idle": TEXT_DIM,
+            }.get(level, self.accent)
+            self._usage_color = {"limit": ACCENT_RED, "warn": ACCENT_AMBER}.get(level, self.accent)
+            self.usage_lbl.config(text=f"사용량 · {usage.headline}", fg=fg)
+            self.usage_detail_lbl.config(text=usage.detail)
+            self._usage_pct = usage.bar_percent
+        if self._usage_pct is not None:
+            if not self.usage_bar.winfo_ismapped():
+                self.usage_bar.pack(fill="x", pady=(2, 2), before=self.usage_detail_lbl)
+        elif self.usage_bar.winfo_ismapped():
+            self.usage_bar.pack_forget()
+        self._draw_usage_bar()
 
     def _update_scroll_state(self) -> None:
         bbox = self.canvas.bbox("all")
@@ -1054,6 +1153,8 @@ class EngineColumn(tk.Frame):
                     bottom_pad = 6 if idx == len(snapshots) - 1 else 0
                     card.pack(fill="x", padx=6, pady=(6, bottom_pad))
                     self.cards[snap.card_key] = card
+
+        self.update_usage(snapshots[0].engine_usage if snapshots else None)
 
         any_card_changed = structure_changed
         for snap in snapshots:
@@ -1595,7 +1696,7 @@ class WatcherViewerApp:
 
         ui_cfg = self.config.get("ui") or {}
         self.root.title(f"{APP_DISPLAY_NAME} v{APP_VERSION} (agy · claude-code · qwen)")
-        self.root.geometry(str(ui_cfg.get("geometry") or "1380x900"))
+        self.root.geometry(str(ui_cfg.get("geometry") or "1560x900"))
         self.root.minsize(980, 680)
         self.root.configure(bg=BG)
 
@@ -1937,6 +2038,7 @@ class WatcherViewerApp:
             ("all", "전체"),
             ("agy", "agy"),
             ("claude-code", "클로드 코드"),
+            ("codex", "Codex"),
             ("qwen", "Qwen 로컬"),
             ("attention", "진행·대기·확인·실패"),
         ]:
@@ -2065,7 +2167,7 @@ class WatcherViewerApp:
         try:
             geom = self.root.geometry()
         except tk.TclError:
-            geom = str((self.config.get("ui") or {}).get("geometry") or "1380x900")
+            geom = str((self.config.get("ui") or {}).get("geometry") or "1560x900")
         sash_y = self._saved_sash_y
         if self.paned is not None:
             try:
@@ -2511,7 +2613,7 @@ class WatcherViewerApp:
             filtered = [r for r in self.runs if r.watcher_id == mode]
 
         if q_mode == "legacy":
-            filtered = [r for r in filtered if not r.queue_tag]
+            filtered = [r for r in filtered if not r.queue_tag and r.watcher_id != "codex"]
         elif q_mode != "all":
             filtered = [r for r in filtered if r.queue_tag == q_mode]
 
@@ -2909,6 +3011,14 @@ def main() -> int:
                 f"  - {s.label}: state={s.state_label}, entries={s.total_entries}, "
                 f"today_done={s.today_done}, running={s.running}, pending={len(s.pending_runs)}, basis={st_txt}"
             )
+        print("Engine usage:")
+        seen_usage: set = set()
+        for s in snaps:
+            if s.watcher_id in seen_usage or s.engine_usage is None:
+                continue
+            seen_usage.add(s.watcher_id)
+            u = s.engine_usage
+            print(f"  - {s.watcher_base_label or s.watcher_id}: [{u.level}] {u.headline} | {u.detail}")
         return 0
     root.mainloop()
     return 0

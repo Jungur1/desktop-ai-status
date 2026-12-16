@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""PC 요청함 감시자(agy·claude-code·선택적 codex·qwen) 로그를 읽기 전용으로 읽어
+"""PC 요청함 감시자(agy·claude-code·codex·qwen) 로그를 읽기 전용으로 읽어
 기술 용어를 줄인 한국어 요약으로 정리하는 고성능 증분 파서 모듈.
 """
 
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 import app_config as cfg_mod
+import engine_usage as eu
 
 
 _APP_CFG = cfg_mod.load_config()
@@ -166,7 +167,9 @@ class RunEntry:
 
     @property
     def queue_display(self) -> str:
-        return self.queue_tag.upper() if self.queue_tag else "이전"
+        if self.queue_tag:
+            return self.queue_tag.upper()
+        return "-" if self.watcher_id == "codex" else "이전"
 
     @property
     def can_resume(self) -> bool:
@@ -201,6 +204,7 @@ class WatcherSnapshot:
     pending_runs: List[RunEntry] = field(default_factory=list)
     duration_stats: Optional[DurationStats] = None
     engine_duration_stats: Optional[DurationStats] = None
+    engine_usage: Optional["eu.EngineUsage"] = None
 
     @property
     def card_key(self) -> str:
@@ -1423,6 +1427,7 @@ def _scan_inbox_unified(inbox_dir: Path, force: bool = False) -> Dict[str, Any]:
         "completed_by_ref": {},
         "completed_by_slug": {},
         "pending_candidates": [],
+        "owned_candidates": [],
     }
     if not inbox_dir:
         return empty
@@ -1446,6 +1451,7 @@ def _scan_inbox_unified(inbox_dir: Path, force: bool = False) -> Dict[str, Any]:
     completed_by_ref: Dict[str, Tuple[str, str, Optional[datetime]]] = {}
     completed_by_slug: Dict[str, Tuple[str, str, Optional[datetime]]] = {}
     pending_candidates: List[Tuple[str, float, Dict[str, str], str]] = []
+    owned_candidates: List[Tuple[str, float, Dict[str, str], str]] = []
 
     found_any = False
     try:
@@ -1506,7 +1512,9 @@ def _scan_inbox_unified(inbox_dir: Path, force: bool = False) -> Dict[str, Any]:
 
         if st_val == "대기":
             pending_candidates.append((name, mtime, fm, md_title))
-        elif st_val == "완료":
+        if st_val in ("처리중", "완료", "확인필요", "실패"):
+            owned_candidates.append((name, mtime, fm, md_title))
+        if st_val == "완료":
             rec = (name, title, created_dt)
             for ref_name in refs:
                 prev = completed_by_ref.get(ref_name)
@@ -1524,9 +1532,138 @@ def _scan_inbox_unified(inbox_dir: Path, force: bool = False) -> Dict[str, Any]:
         "completed_by_ref": completed_by_ref,
         "completed_by_slug": completed_by_slug,
         "pending_candidates": pending_candidates,
+        "owned_candidates": owned_candidates,
     }
     _INBOX_DIR_CACHE[key] = {"ts": now_m, "dir_mtime_ns": dir_mtime_ns, "data": data}
     return data
+
+
+_INBOX_OWNER_STATUS_MAP = {"처리중": "진행중", "완료": "완료", "확인필요": "확인필요", "실패": "실패"}
+
+
+def _fm_value(fm: Dict[str, str], *keys: str) -> str:
+    for k in keys:
+        v = fm.get(k, "")
+        if v:
+            return v.strip().strip("'\"").strip()
+    return ""
+
+
+def _parse_fm_dt(text: str) -> Optional[datetime]:
+    if not text:
+        return None
+    s = text.strip()
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.strptime(s, fmt)
+        except ValueError:
+            continue
+    return _parse_iso_local(s)
+
+
+def _is_owned_by(fm: Dict[str, str], engine_id: str) -> bool:
+    owner = _fm_value(fm, "담당", "owner").lower()
+    eid = engine_id.lower()
+    if owner:
+        return owner == eid or owner.startswith(eid + "-") or owner.startswith(eid + "_")
+    to_val = _fm_value(fm, "to").lower()
+    return to_val == eid or bool(re.match(rf"^{re.escape(eid)}-[qQ]?\d+$", to_val))
+
+
+def build_inbox_owned_runs(
+    inbox_data: Dict[str, Any],
+    engine_id: str,
+    label: str,
+    now: datetime,
+    lookback_days: float = 7.0,
+) -> List[RunEntry]:
+    """전용 감시자 로그가 없는 엔진(예: Codex)의 작업 상태를 요청함 frontmatter(담당·status)로 복원한다."""
+    out: List[RunEntry] = []
+    if not inbox_data.get("ok"):
+        return out
+    for name, mtime, fm, md_title in inbox_data.get("owned_candidates") or []:
+        if not _is_owned_by(fm, engine_id):
+            continue
+        st_val = fm.get("status", "").strip()
+        status = _INBOX_OWNER_STATUS_MAP.get(st_val)
+        if not status:
+            continue
+        created_dt = _parse_created_dt(fm, name)
+        start_dt = _parse_fm_dt(_fm_value(fm, "started_at", "시작")) or created_dt
+        end_dt = _parse_fm_dt(_fm_value(fm, "completed_at", "처리", "완료"))
+        ref_dt = end_dt or start_dt or datetime.fromtimestamp(mtime)
+        if (now - ref_dt).total_seconds() > lookback_days * 86400:
+            continue
+        sender, fallback_title = _parse_filename_meta(name)
+        sender = fm.get("from", "").strip() or sender
+        title = md_title or fallback_title
+        owner = _fm_value(fm, "담당", "owner") or engine_id
+        q_tag = ""
+        mq = re.match(rf"^{re.escape(engine_id)}[-_][qQ]?(\d+)$", owner, re.IGNORECASE)
+        if mq:
+            q_tag = f"q{mq.group(1)}"
+
+        duration_min: Optional[float] = None
+        raw_dur = _fm_value(fm, "duration_min", "소요")
+        if raw_dur:
+            mnum = re.match(r"^\s*(\d+(?:\.\d+)?)", raw_dur)
+            if mnum:
+                duration_min = float(mnum.group(1))
+        if duration_min is None and start_dt and end_dt and end_dt >= start_dt:
+            duration_min = round((end_dt - start_dt).total_seconds() / 60.0, 1)
+
+        entry = RunEntry(
+            watcher_id=engine_id,
+            watcher_label=label,
+            req_filename=name,
+            title=title,
+            sender=sender,
+            status=status,
+            stage="",
+            summary="",
+            start_time=start_dt,
+            end_time=end_dt if status != "진행중" else None,
+            duration_min=duration_min if status != "진행중" else None,
+            queue_tag="",
+            watcher_base_label=label,
+        )
+        if status == "진행중":
+            elapsed = int((now - start_dt).total_seconds()) if start_dt else None
+            entry.elapsed_sec = elapsed if elapsed is not None and elapsed >= 0 else None
+            entry.stage = f"{owner} 처리 중 · 경과 {_format_elapsed(start_dt, now)}" if start_dt else f"{owner} 처리 중"
+            entry.summary = f"요청함 기준 {owner}이(가) 처리 중입니다."
+        else:
+            entry.stage = f"{st_val} ({owner})"
+            entry.summary = f"요청함 기준 {owner} 처리 결과: {st_val}"
+        entry.detail_lines = [f"담당: {owner}", f"요청 파일: {name}", "출처: 요청함 frontmatter (전용 감시자 로그 없음)"]
+        out.append(entry)
+    return out
+
+
+def build_codex_session_run(status: "eu.CodexStatus", label: str, now: datetime) -> Optional[RunEntry]:
+    """요청함에 처리중 항목이 없을 때 Codex 세션 활동을 '진행중' 항목으로 보여준다."""
+    if not status.active:
+        return None
+    start = status.session_started or status.last_activity or now
+    folder = Path(status.session_cwd).name if status.session_cwd else ""
+    title = f"Codex 세션 활동{f' ({folder})' if folder else ''}"
+    entry = RunEntry(
+        watcher_id="codex",
+        watcher_label=label,
+        req_filename="",
+        title=title,
+        sender="codex",
+        status="진행중",
+        stage=f"Codex 세션 응답 중 · 경과 {_format_elapsed(start, now)}",
+        summary="요청함 연결 없이 Codex 세션이 작업 중입니다 (~/.codex/sessions 기록 기준).",
+        start_time=start,
+        watcher_base_label=label,
+    )
+    elapsed = int((now - start).total_seconds())
+    entry.elapsed_sec = elapsed if elapsed >= 0 else None
+    last = status.last_activity.strftime("%H:%M:%S") if status.last_activity else "-"
+    entry.detail_lines = [f"마지막 기록: {last}", f"세션 폴더: {folder or '-'}"]
+    return entry
 
 
 def _build_pending_from_inbox(
@@ -1843,6 +1980,20 @@ def summarize_engine_duration_stats(snapshots: List[WatcherSnapshot]) -> List[Tu
     return summary
 
 
+def _detect_queue_dirs(root_dir: Path) -> List[str]:
+    logs_dir = root_dir / "logs"
+    found: List[Tuple[int, str]] = []
+    try:
+        with os.scandir(logs_dir) as it:
+            for de in it:
+                m = re.match(r"^q([1-9]\d*)$", de.name, re.IGNORECASE)
+                if m and de.is_dir():
+                    found.append((int(m.group(1)), f"q{m.group(1)}"))
+    except OSError:
+        return []
+    return [tag for _, tag in sorted(found)]
+
+
 def collect_all(
     now: Optional[datetime] = None,
     inbox_dir: Path = DEFAULT_INBOX_DIR,
@@ -1860,6 +2011,12 @@ def collect_all(
             root_dir: Path = Path(wdef["dir"])
             if not root_dir.exists() and not wdef["required"]:
                 continue
+            if not wdef.get("queues") and root_dir.exists():
+                # 큐 목록이 비어 있어도 감시자 폴더에 logs/qN이 있으면 큐형 감시자로 자동 인식한다.
+                detected = _detect_queue_dirs(root_dir)
+                if detected:
+                    wdef = dict(wdef)
+                    wdef["queues"] = detected
             active_watchers.append(wdef)
 
         by_queue, by_engine, all_samples = _collect_duration_tables(active_watchers)
@@ -1969,6 +2126,33 @@ def collect_all(
         # 1.5~2단계: 단일 요청함 스캔(해소 반영 + 대기열 수집)
         inbox_data = _scan_inbox_unified(inbox_dir, force=force_inbox_refresh)
         _reconcile_resolved_entries(all_runs, inbox_dir, inbox_data)
+
+        # 1.7단계: 전용 감시자 폴더가 없는 Codex는 요청함 담당 기록 + 세션 로그로 상태를 만든다.
+        codex_status: Optional[eu.CodexStatus] = None
+        if any(str(sp["watcher_id"]) == "codex" for sp in raw_snap_specs):
+            codex_status = eu.read_codex_status(now)
+        for spec in raw_snap_specs:
+            if str(spec["watcher_id"]) != "codex" or spec["queue_tag"]:
+                continue
+            if spec["exists"] and (spec["runs"] or spec["extra"]):
+                continue  # 전용 감시자 로그가 있으면 그 기록을 우선한다.
+            c_label = str(spec["base_label"])
+            c_runs = build_inbox_owned_runs(inbox_data, "codex", c_label, now)
+            if codex_status is not None and not any(r.status == "진행중" for r in c_runs):
+                sess = build_codex_session_run(codex_status, c_label, now)
+                if sess is not None:
+                    c_runs.append(sess)
+            for r in c_runs:
+                if r.status == "진행중" and r.req_filename:
+                    running_filenames.add(r.req_filename)
+            spec["exists"] = True
+            spec["runs"] = c_runs
+            if codex_status is not None and codex_status.last_activity:
+                spec["last_event"] = f"Codex 마지막 활동 {codex_status.last_activity.strftime('%m/%d %H:%M')}"
+            else:
+                spec["last_event"] = "Codex 활동 기록 없음"
+            all_runs.extend(c_runs)
+
         pending_map = _build_pending_from_inbox(inbox_data, active_watchers, running_filenames, now)
 
         # 3단계: 스냅샷 생성 및 큐별 예상 처리 시간 계산
@@ -2000,6 +2184,34 @@ def collect_all(
 
         for entry in all_runs:
             _fill_finished_eta_short(entry)
+
+        # 4단계: 엔진별 사용량 요약(카드 열 머리글 표시용)
+        runs_by_engine: Dict[str, List[RunEntry]] = {}
+        for entry in all_runs:
+            runs_by_engine.setdefault(entry.watcher_id, []).append(entry)
+        usage_by_engine: Dict[str, eu.EngineUsage] = {}
+        for snap in snapshots:
+            w_id = snap.watcher_id
+            if w_id in usage_by_engine:
+                continue
+            run_usage = eu.summarize_runs_usage(w_id, runs_by_engine.get(w_id, []), now)
+            if w_id == "codex":
+                cs = codex_status if codex_status is not None else eu.read_codex_status(now)
+                done_n = int(run_usage.extra.get("done") or 0)
+                # 세션 활동(진행중) 경과는 제외하고 요청 처리 시간만 합산한다.
+                minutes = sum(
+                    float(r.duration_min)
+                    for r in runs_by_engine.get(w_id, [])
+                    if r.start_time
+                    and r.start_time.date() == today_date
+                    and r.duration_min
+                    and r.status in ("완료", "확인필요", "실패")
+                )
+                usage_by_engine[w_id] = eu.summarize_codex(cs, now, today_done=done_n, today_minutes=minutes)
+            else:
+                usage_by_engine[w_id] = run_usage
+        for snap in snapshots:
+            snap.engine_usage = usage_by_engine.get(snap.watcher_id)
 
         running_list = sorted([r for r in all_runs if r.status == "진행중"], key=lambda r: r.sort_key, reverse=True)
         pending_list = sorted(

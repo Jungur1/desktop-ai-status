@@ -16,6 +16,13 @@
       "required": true
     },
     {
+      "id": "codex",
+      "label": "Codex",
+      "dir": "~/inbox-watcher-codex",
+      "queues": [],
+      "required": true
+    },
+    {
       "id": "qwen",
       "label": "Qwen 로컬",
       "dir": "~/inbox-watcher-qwen",
@@ -25,7 +32,7 @@
   ],
   "historyLimit": 200,
   "ui": {
-    "geometry": "1380x900",
+    "geometry": "1560x900",
     "sashY": 530,
     "filterMode": "all",
     "queueFilterMode": "all",

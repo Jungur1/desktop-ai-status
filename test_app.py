@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import app_config as cfg_mod  # noqa: E402
+import engine_usage as eu  # noqa: E402
 import log_parser as lp  # noqa: E402
 import updater as upd  # noqa: E402
 
@@ -259,6 +260,84 @@ class TestUpdater(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+
+class TestCodexEngine(unittest.TestCase):
+    def setUp(self) -> None:
+        lp.clear_caches()
+
+    def test_config_without_codex_gets_codex_appended(self) -> None:
+        cfg = {
+            "watchers": [
+                {"id": "agy", "dir": "C:\\w\\agy", "queues": ["q1"]},
+                {"id": "qwen", "dir": "C:\\w\\qwen", "queues": ["q1"]},
+            ]
+        }
+        defs = cfg_mod.resolve_watcher_defs(cfg)
+        self.assertEqual([d["id"] for d in defs], ["agy", "codex", "qwen"])
+        codex = next(d for d in defs if d["id"] == "codex")
+        self.assertTrue(codex["required"])
+
+    def test_codex_rollout_rate_limits(self) -> None:
+        now = datetime(2026, 12, 16, 12, 0, 0)
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td)
+            day = home / "sessions" / "2026" / "12" / "16"
+            day.mkdir(parents=True)
+            f = day / "rollout-2026-12-16T11-50-00-abc.jsonl"
+            reset_epoch = (now.timestamp() + 3600)
+            lines = [
+                {"timestamp": "2026-12-16T02:50:00Z", "type": "session_meta",
+                 "payload": {"id": "abc", "cwd": "C:\\work\\proj", "timestamp": "2026-12-16T02:50:00Z"}},
+                {"timestamp": "2026-12-16T02:55:00Z", "type": "event_msg",
+                 "payload": {"type": "token_count",
+                             "info": {"total_token_usage": {"total_tokens": 12345}},
+                             "rate_limits": {"primary": {"used_percent": 42.0, "window_minutes": 300, "resets_at": reset_epoch},
+                                             "secondary": {"used_percent": 85.0, "window_minutes": 10080, "resets_at": reset_epoch + 86400},
+                                             "plan_type": "plus", "rate_limit_reached_type": None}}},
+            ]
+            f.write_text("\n".join(json.dumps(x) for x in lines) + "\n", encoding="utf-8")
+            os.utime(f, (now.timestamp() - 30, now.timestamp() - 30))
+            st = eu.read_codex_status(now=now, root=home, force=True)
+            self.assertTrue(st.found)
+            self.assertTrue(st.active)
+            self.assertEqual(st.primary.used_percent, 42.0)
+            self.assertEqual(st.primary.label, "5시간")
+            self.assertEqual(st.secondary.label, "주간")
+            self.assertEqual(st.today_tokens, 12345)
+            usage = eu.summarize_codex(st, now)
+            self.assertIn("5시간 42%", usage.headline)
+            self.assertIn("주간 85%", usage.headline)
+            self.assertEqual(usage.level, "warn")
+            self.assertEqual(usage.bar_percent, 85.0)
+
+    def test_inbox_owned_runs_for_codex(self) -> None:
+        now = datetime(2026, 12, 16, 12, 0, 0)
+        with tempfile.TemporaryDirectory() as td:
+            inbox = Path(td)
+            (inbox / "20261216-1100-뮤이-codex-작업A.md").write_text(
+                "---\ntype: 요청\nfrom: 뮤이\nto: claude-code\nstatus: 처리중\n담당: codex-q1\ncreated: 2026-12-16 11:00\n---\n# 작업 A\n",
+                encoding="utf-8",
+            )
+            (inbox / "20261216-0900-뮤이-codex-작업B.md").write_text(
+                "---\ntype: 요청\nto: codex\nstatus: 완료\ncreated: 2026-12-16 09:00\n"
+                "started_at: 2026-12-16 09:05\ncompleted_at: 2026-12-16 09:25\n---\n# 작업 B\n",
+                encoding="utf-8",
+            )
+            (inbox / "20261216-0800-뮤이-agy-작업C.md").write_text(
+                "---\ntype: 요청\nto: agy\nstatus: 완료\n담당: agy-q1\n---\n# 작업 C\n",
+                encoding="utf-8",
+            )
+            data = lp._scan_inbox_unified(inbox, force=True)
+            runs = lp.build_inbox_owned_runs(data, "codex", "Codex", now)
+            by_title = {r.title: r for r in runs}
+            self.assertEqual(set(by_title), {"작업 A", "작업 B"})
+            self.assertEqual(by_title["작업 A"].status, "진행중")
+            self.assertEqual(by_title["작업 A"].elapsed_sec, 3600)
+            self.assertEqual(by_title["작업 B"].status, "완료")
+            self.assertEqual(by_title["작업 B"].duration_min, 20.0)
+            usage = eu.summarize_runs_usage("codex", runs, now)
+            self.assertEqual(usage.extra["done"], 1)
 
 
 if __name__ == "__main__":

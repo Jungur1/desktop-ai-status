@@ -97,10 +97,11 @@ def default_watcher_defs() -> List[Dict[str, Any]]:
         },
         {
             "id": "codex",
-            "label": "코덱스",
+            "label": "Codex",
             "dir": home / "inbox-watcher-codex",
             "queues": [],
-            "required": False,
+            # 전용 감시자 폴더가 없어도 요청함(to/담당: codex)·Codex 세션 로그로 상태를 표시한다.
+            "required": True,
         },
         {
             "id": "qwen",
@@ -118,7 +119,7 @@ def default_config() -> Dict[str, Any]:
         "watchers": [],
         "historyLimit": DEFAULT_HISTORY_LIMIT,
         "ui": {
-            "geometry": "1380x900",
+            "geometry": "1560x900",
             "sashY": 530,
             "filterMode": "all",
             "queueFilterMode": "all",
@@ -160,6 +161,7 @@ def load_config(config_path: Optional[Path] = None) -> Dict[str, Any]:
             "all",
             "agy",
             "claude-code",
+            "codex",
             "qwen",
             "attention",
         ):
@@ -258,7 +260,15 @@ def resolve_watcher_defs(cfg: Optional[Dict[str, Any]] = None) -> List[Dict[str,
                 "required": bool(item.get("required", False)),
             }
         )
-    return resolved if resolved else defaults
+    if not resolved:
+        return defaults
+    # 예전 config.json의 감시자 목록에 codex가 없으면 기본 codex 항목을 자동으로 붙인다.
+    if not any(w["id"] == "codex" for w in resolved):
+        codex_def = next((d for d in defaults if d["id"] == "codex"), None)
+        if codex_def is not None:
+            insert_at = next((i for i, w in enumerate(resolved) if w["id"] == "qwen"), len(resolved))
+            resolved.insert(insert_at, dict(codex_def))
+    return resolved
 
 
 def discover_inbox_dir(

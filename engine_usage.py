@@ -10,6 +10,9 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import shutil
+import re
 import os
 import threading
 import time
@@ -448,3 +451,57 @@ def summarize_runs_usage(engine_id: str, runs: List[Any], now: datetime, root: O
         level=level,
         extra={"done": done, "check": check, "fail": fail, "minutes": round(minutes, 1)},
     )
+
+_gemini_lock = threading.Lock()
+_gemini_next = 0.0
+_gemini_rows = {}
+
+
+def parse_gemini(output):
+    rows = {}
+    for line in output.splitlines():
+        match = re.fullmatch(
+            r"Gemini Models\s+(Weekly|Five Hour) Limit Remaining\s+(\d{1,3})%(?:\s+(\S+))?",
+            line.strip(), re.I)
+        if not match or int(match[2]) > 100:
+            continue
+        try:
+            reset = datetime.fromisoformat(match[3].replace("Z", "+00:00")).timestamp() if match[3] else None
+        except ValueError:
+            continue
+        rows["주간" if match[1].lower() == "weekly" else "5시간"] = (int(match[2]), reset)
+    return rows
+
+
+def _refresh_gemini():
+    global _gemini_rows
+    exe = Path.home() / "AppData/Local/agy/bin/agy.exe"
+    try:
+        result = subprocess.run(
+            [str(exe) if exe.exists() else shutil.which("agy") or "agy", "usage"],
+            capture_output=True, stdin=subprocess.DEVNULL, timeout=25, check=True,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        rows = parse_gemini(result.stdout.decode("utf8", "replace"))
+    except (OSError, subprocess.SubprocessError):
+        rows = {}
+    with _gemini_lock:
+        _gemini_rows = rows
+
+
+def with_gemini(usage, now):
+    global _gemini_next
+    with _gemini_lock:
+        if time.monotonic() >= _gemini_next:
+            _gemini_next = time.monotonic() + 300
+            threading.Thread(target=_refresh_gemini, daemon=True).start()
+        rows = _gemini_rows
+    remaining = {key: rows[key][0] for key in ("5시간", "주간")
+                 if key in rows and (rows[key][1] is None or rows[key][1] > now.timestamp())}
+    if remaining:
+        used = 100 - min(remaining.values())
+        usage.bar_percent = used
+        usage.level = "limit" if used == 100 else "warn" if used >= 80 else "ok"
+        prefix = "한도 도달 · " if used == 100 else ""
+        usage.headline = prefix + "Gemini 잔여 " + " · ".join(
+            f"{key} {value}%" for key, value in remaining.items())
+    return usage

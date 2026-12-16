@@ -1176,7 +1176,7 @@ class EngineColumn(tk.Frame):
             self.usage_lbl.config(fg=fg)
             self.usage_lbl.set_text(usage.headline)
             self.usage_detail_lbl.set_text(usage.detail)
-            self._usage_pct = usage.bar_percent
+            self._usage_pct = 100 if level == "limit" else usage.bar_percent
         # 막대 자리는 모든 열에 항상 두고, 사용률이 없으면 비워 둔다(열 머리글 높이 통일)
         self._draw_usage_bar()
 

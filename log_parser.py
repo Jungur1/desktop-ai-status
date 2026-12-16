@@ -2301,7 +2301,7 @@ def collect_all(
                 )
                 usage_by_engine[w_id] = eu.summarize_codex(cs, now, today_done=done_n, today_minutes=minutes)
             else:
-                usage_by_engine[w_id] = eu.with_gemini(run_usage, now) if w_id == "agy" else run_usage
+                usage_by_engine[w_id] = eu.with_live_limits(w_id, run_usage, now)
         for snap in snapshots:
             snap.engine_usage = usage_by_engine.get(snap.watcher_id)
 

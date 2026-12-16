@@ -3,8 +3,10 @@
 
 - Codex: ``~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl``의 마지막 ``token_count`` 이벤트에서
   5시간·주간 한도 사용률(rate_limits)과 세션 토큰을 읽는다. 파일 끝부분만 읽고 (mtime, size)로 캐싱한다.
-- agy·claude-code·qwen: 로컬에 한도 사용률이 남지 않으므로 감시자 실행 기록으로
-  오늘 처리 건수·작업 시간과 최근 한도 도달 메시지를 요약한다.
+- agy: ``agy usage``의 Gemini 5시간·주간 잔여율, claude-code: Claude OAuth usage API(/usage와 같은 값)를
+  5분마다 조회해 Codex와 같은 형식("한도 5시간 N% · 주간 M%", "초기화 …")으로 표시한다.
+- 위 조회가 안 되거나 qwen이면 감시자 루트 ``rate_limits.json``과 실행 기록(오늘 처리 건수·작업 시간·
+  최근 한도 도달 메시지)으로 요약한다.
 """
 
 from __future__ import annotations
@@ -452,12 +454,21 @@ def summarize_runs_usage(engine_id: str, runs: List[Any], now: datetime, root: O
         extra={"done": done, "check": check, "fail": fail, "minutes": round(minutes, 1)},
     )
 
-_gemini_lock = threading.Lock()
-_gemini_next = 0.0
-_gemini_rows = {}
+# ── 외부 한도 조회(agy·claude-code) ─────────────────────────────────────
+# 두 엔진 모두 5분마다 백그라운드 스레드로 조회하고, 결과는 Codex와 같은 LimitWindow로 바꿔
+# _limit_display로 표시한다(헤드라인 "한도 5시간 N% · 주간 M%", 상세 "초기화 …").
+LIMIT_REFRESH_SEC = 300
+LIMIT_RETRY_SEC = 60  # 실패하면 1분 뒤 다시 시도
+_limit_lock = threading.Lock()
+_limit_next: Dict[str, float] = {}
+_limit_rows: Dict[str, List[Tuple[float, int, Optional[float]]]] = {}  # (used%, window_min, resets_epoch)
+_limit_checked: Dict[str, datetime] = {}
+
+_GEMINI_WINDOWS = {"five hour": ("5시간", 300), "weekly": ("주간", 10080)}
 
 
 def parse_gemini(output):
+    """``agy usage`` 출력에서 Gemini 모델 한도를 읽어 {라벨: (잔여%, 초기화 epoch)}로 돌려준다."""
     rows = {}
     for line in output.splitlines():
         match = re.fullmatch(
@@ -473,35 +484,136 @@ def parse_gemini(output):
     return rows
 
 
-def _refresh_gemini():
-    global _gemini_rows
+def _gemini_windows(output: str) -> List[Tuple[float, int, Optional[float]]]:
+    rows = parse_gemini(output)
+    out = []
+    for label, minutes in (("5시간", 300), ("주간", 10080)):
+        if label in rows:
+            remaining, reset = rows[label]
+            out.append((100.0 - remaining, minutes, reset))
+    return out
+
+
+def _fetch_agy() -> List[Tuple[float, int, Optional[float]]]:
     exe = Path.home() / "AppData/Local/agy/bin/agy.exe"
+    result = subprocess.run(
+        [str(exe) if exe.exists() else shutil.which("agy") or "agy", "usage"],
+        capture_output=True, stdin=subprocess.DEVNULL, timeout=25, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return _gemini_windows(result.stdout.decode("utf8", "replace"))
+
+
+def claude_credentials_path() -> Path:
+    env = os.environ.get("CLAUDE_CONFIG_DIR", "").strip()
+    base = Path(env).expanduser() if env and "\x00" not in env else Path.home() / ".claude"
+    return base / ".credentials.json"
+
+
+def parse_claude_usage(raw: Any) -> List[Tuple[float, int, Optional[float]]]:
+    """Claude OAuth usage 응답(five_hour·seven_day)을 (사용률, 창 분, 초기화 epoch) 목록으로 바꾼다."""
+    out = []
+    if not isinstance(raw, dict):
+        return out
+    for key, minutes in (("five_hour", 300), ("seven_day", 10080)):
+        item = raw.get(key)
+        if not isinstance(item, dict):
+            continue
+        try:
+            used = float(item.get("utilization"))
+        except (TypeError, ValueError):
+            continue
+        reset = None
+        text = str(item.get("resets_at") or "")
+        if text:
+            try:
+                reset = datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                reset = None
+        out.append((max(0.0, min(100.0, used)), minutes, reset))
+    return out
+
+
+def _fetch_claude() -> List[Tuple[float, int, Optional[float]]]:
+    """Claude Code 로그인 토큰으로 /api/oauth/usage(= /usage 화면과 같은 값)를 조회한다.
+
+    토큰은 읽기만 하고 갱신·저장하지 않는다(만료면 Claude Code가 다음 실행 때 갱신).
+    """
+    import urllib.request
+
+    with claude_credentials_path().open(encoding="utf-8") as f:
+        oauth = json.load(f).get("claudeAiOauth") or {}
+    token = str(oauth.get("accessToken") or "")
+    expires = oauth.get("expiresAt")
+    if not token or (isinstance(expires, (int, float)) and expires / 1000 <= time.time()):
+        return []
+    req = urllib.request.Request(
+        "https://api.anthropic.com/api/oauth/usage",
+        headers={
+            "Authorization": "Bearer " + token,
+            "anthropic-beta": "oauth-2025-04-20",
+            "Accept": "application/json",
+            "User-Agent": "desktop-ai-status",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return parse_claude_usage(json.loads(resp.read(1_000_000).decode("utf-8")))
+
+
+_LIMIT_FETCHERS = {"agy": _fetch_agy, "claude-code": _fetch_claude}
+
+
+def _refresh_limits(engine_id: str) -> None:
     try:
-        result = subprocess.run(
-            [str(exe) if exe.exists() else shutil.which("agy") or "agy", "usage"],
-            capture_output=True, stdin=subprocess.DEVNULL, timeout=25, check=True,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        rows = parse_gemini(result.stdout.decode("utf8", "replace"))
-    except (OSError, subprocess.SubprocessError):
-        rows = {}
-    with _gemini_lock:
-        _gemini_rows = rows
+        rows = _LIMIT_FETCHERS[engine_id]()
+    except Exception:  # 네트워크·인증·CLI 오류는 이전 값을 유지하고 1분 뒤 재시도
+        rows = None
+    with _limit_lock:
+        if rows:
+            _limit_rows[engine_id] = rows
+            _limit_checked[engine_id] = datetime.now()
+        else:
+            _limit_next[engine_id] = min(_limit_next.get(engine_id, 0.0), time.monotonic() + LIMIT_RETRY_SEC)
+
+
+def apply_limit_rows(usage: EngineUsage, rows: List[Tuple[float, int, Optional[float]]], now: datetime) -> EngineUsage:
+    """조회한 한도를 Codex와 같은 형식(헤드라인·막대·초기화 시각)으로 usage에 덮어쓴다."""
+    windows = []
+    for used, minutes, reset in rows:
+        reset_dt = _epoch_to_local(reset) if reset else None
+        win = LimitWindow(used_percent=used, window_minutes=minutes, resets_at=reset_dt)
+        if reset_dt is not None and reset_dt <= now:  # 이미 초기화된 창
+            win.used_percent, win.resets_at = 0.0, None
+        windows.append(win)
+    if not windows:
+        return usage
+    status = CodexStatus(found=True, primary=windows[0], secondary=windows[1] if len(windows) > 1 else None)
+    headline, bar, level, reset = _limit_display(status, now)
+    # 한도 막대가 생기면 실행 기록의 "최근 한도 도달" 문구 대신 실제 수치를 기준으로 한다.
+    detail = usage.detail
+    if usage.bar_percent is None and usage.level == "limit" and usage.extra:
+        e = usage.extra
+        detail = (f"오늘 {e.get('done', 0) + e.get('check', 0) + e.get('fail', 0)}건 · 작업 "
+                  f"{_format_minutes(float(e.get('minutes') or 0))} · 완료 {e.get('done', 0)} · "
+                  f"확인 {e.get('check', 0)} · 실패 {e.get('fail', 0)}")
+    usage.headline = headline
+    usage.bar_percent = bar
+    usage.level = level
+    usage.detail = f"{reset} · {detail}" if reset else detail
+    return usage
+
+
+def with_live_limits(engine_id: str, usage: EngineUsage, now: datetime) -> EngineUsage:
+    """agy·claude-code 사용량 줄에 실시간 한도를 붙인다(조회는 백그라운드, 5분 간격)."""
+    if engine_id not in _LIMIT_FETCHERS:
+        return usage
+    with _limit_lock:
+        if time.monotonic() >= _limit_next.get(engine_id, 0.0):
+            _limit_next[engine_id] = time.monotonic() + LIMIT_REFRESH_SEC
+            threading.Thread(target=_refresh_limits, args=(engine_id,), daemon=True).start()
+        rows = list(_limit_rows.get(engine_id, []))
+    return apply_limit_rows(usage, rows, now) if rows else usage
 
 
 def with_gemini(usage, now):
-    global _gemini_next
-    with _gemini_lock:
-        if time.monotonic() >= _gemini_next:
-            _gemini_next = time.monotonic() + 300
-            threading.Thread(target=_refresh_gemini, daemon=True).start()
-        rows = _gemini_rows
-    remaining = {key: rows[key][0] for key in ("5시간", "주간")
-                 if key in rows and (rows[key][1] is None or rows[key][1] > now.timestamp())}
-    if remaining:
-        used = 100 - min(remaining.values())
-        usage.bar_percent = used
-        usage.level = "limit" if used == 100 else "warn" if used >= 80 else "ok"
-        prefix = "한도 도달 · " if used == 100 else ""
-        usage.headline = prefix + "Gemini 잔여 " + " · ".join(
-            f"{key} {value}%" for key, value in remaining.items())
-    return usage
+    """하위 호환: agy 한도 표시."""
+    return with_live_limits("agy", usage, now)

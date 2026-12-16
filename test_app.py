@@ -37,6 +37,31 @@ class CodexResumeTests(unittest.TestCase):
 
 
 class LimitDisplayTests(unittest.TestCase):
+    def test_live_limits_match_codex_format(self):
+        now = datetime.now()
+        agy_out = ("Gemini Models\tWeekly Limit Remaining\t12%\t2099-01-01T00:00:00Z\n"
+                   "Gemini Models\tFive Hour Limit Remaining\tdisabled\t\n"
+                   "Claude and GPT models\tWeekly Limit Remaining\t100%\t\n")
+        rows = eu._gemini_windows(agy_out)
+        self.assertEqual([(r[0], r[1]) for r in rows], [(88.0, 10080)])
+        claude = {"five_hour": {"utilization": 19.0, "resets_at": "2099-01-01T09:00:00+00:00"},
+                  "seven_day": {"utilization": 100.0, "resets_at": "2099-01-03T00:00:00+00:00"},
+                  "seven_day_opus": None}
+        crow = eu.parse_claude_usage(claude)
+        self.assertEqual([(r[0], r[1]) for r in crow], [(19.0, 300), (100.0, 10080)])
+        for engine, data, head, level, bar in (
+            ("agy", rows, "한도 주간 88%", "warn", 88.0),
+            ("claude-code", crow, "⛔ 한도 도달 · 한도 5시간 19% · 주간 100%", "limit", 100.0),
+        ):
+            base = eu.summarize_runs_usage(engine, [], now)
+            u = eu.apply_limit_rows(base, data, now)
+            self.assertEqual((u.headline, u.level, u.bar_percent), (head, level, bar))
+            self.assertTrue(u.detail.startswith("초기화 "), u.detail)
+            self.assertIn("오늘 0건", u.detail)
+        past = [(70.0, 300, now.timestamp() - 60)]
+        u = eu.apply_limit_rows(eu.summarize_runs_usage("agy", [], now), past, now)
+        self.assertEqual((u.headline, u.bar_percent), ("한도 5시간 0%", 0.0))
+
     def test_default_limits(self):
         now = datetime.now()
         for engine in ("agy", "claude-code", "qwen"):

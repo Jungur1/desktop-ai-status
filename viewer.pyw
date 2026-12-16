@@ -3035,6 +3035,15 @@ def main() -> int:
     root = tk.Tk()
     if check_only:
         root.withdraw()
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(errors="replace")  # cp949 콘솔에서 ⛔ 등으로 죽지 않게
+            except (AttributeError, ValueError):
+                pass
+        import engine_usage as _eu  # 점검 출력에 실제 한도가 나오도록 먼저 한 번 동기 조회
+
+        for _engine in ("agy", "claude-code"):
+            _eu._refresh_limits(_engine)
     app = WatcherViewerApp(root, check_only=check_only)
     if check_only:
         root.update_idletasks()

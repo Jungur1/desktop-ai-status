@@ -118,7 +118,17 @@ Write-Host ("=== 세션 이어받기: " + $title + " ===") -ForegroundColor Cyan
 if ($isRunning -eq '1') {
     Write-Host '⚠ 주의: 이 작업은 아직 백그라운드에서 실행 중입니다. 동시 입력 시 작업이 꼬일 수 있습니다.' -ForegroundColor Yellow
 }
-if ($mode -eq 'agy-resume') {
+if ($mode -eq 'codex-resume') {
+    if (!$exe) {
+        $pkg = Get-AppxPackage -Name OpenAI.Codex | Sort-Object Version -Descending | Select-Object -First 1
+        if ($pkg) { $exe = Join-Path $pkg.InstallLocation 'app\resources\codex.exe' }
+    }
+    if (!$exe -or !(Test-Path -LiteralPath $exe -PathType Leaf)) {
+        Write-Host 'Codex CLI 실행 파일을 찾지 못했습니다. 설치 경로를 확인하세요.' -ForegroundColor Red
+        return
+    }
+    & $exe 'resume' $sid
+} elseif ($mode -eq 'agy-resume') {
     Write-Host ("실행: agy --resume " + $sid) -ForegroundColor DarkGray
     & $exe '--resume' $sid
 } elseif ($mode -eq 'agy-list') {
@@ -212,8 +222,8 @@ def build_resume_spec(run: lp.RunEntry) -> Tuple[str, Dict[str, str], Path]:
     if not work_dir.is_dir():
         work_dir = Path.home()
 
-    exe = _resolve_cli_executable(run)
-    if not exe:
+    exe = _resolve_cli_executable(run) or ""
+    if not exe and run.watcher_id != "codex":
         return "", {}, work_dir
 
     valid_sid = run.session_id.strip() if cfg_mod.is_valid_uuid(run.session_id) else ""
@@ -225,7 +235,12 @@ def build_resume_spec(run: lp.RunEntry) -> Tuple[str, Dict[str, str], Path]:
         "DAS_RESUME_RUNNING": "1" if run.status == "진행중" else "0",
     }
 
-    if run.watcher_id == "agy":
+    if run.watcher_id == "codex":
+        if not valid_sid or not run.can_resume:
+            return "", {}, work_dir
+        env_vars["DAS_RESUME_MODE"] = "codex-resume"
+        display_cmd = f"codex resume {valid_sid}"
+    elif run.watcher_id == "agy":
         if valid_sid:
             env_vars["DAS_RESUME_MODE"] = "agy-resume"
             display_cmd = f"agy --resume {valid_sid}"

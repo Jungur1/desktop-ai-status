@@ -173,6 +173,8 @@ class RunEntry:
 
     @property
     def can_resume(self) -> bool:
+        if self.watcher_id == "codex":
+            return self.status in ("진행중", "완료", "실패", "확인필요") and cfg_mod.is_valid_uuid(self.session_id)
         return (
             self.watcher_id in ("agy", "claude-code")
             and self.status not in ("제외", "안내", "대기", "정리됨")
@@ -499,6 +501,32 @@ def _find_claude_session_id(entry: RunEntry) -> Optional[str]:
 
 
 def resolve_session_id(entry: RunEntry) -> Optional[str]:
+    if entry.watcher_id == "codex":
+        # Only trust the CLI header, never a session ID quoted in the transcript.
+        path = entry.err_file
+        if not path or (entry.queue_tag and path.parent.name != entry.queue_tag):
+            return None
+        if not entry.end_time and entry.start_time and path.name != entry.start_time.strftime("%Y%m%d-%H%M%S-err.txt"):
+            return None
+        try:
+            with path.open("rb") as stream:
+                lines = stream.read(4096).decode("utf-8-sig", "replace").splitlines()
+        except OSError:
+            return None
+        cwd = None
+        for line in lines[:24]:
+            if line in ("user", "assistant", "developer", "system"):
+                break
+            if line.startswith("workdir: "):
+                cwd = Path(line[9:].strip())
+            if line.startswith("session id: "):
+                sid = line[12:].strip()
+                if cfg_mod.is_valid_uuid(sid):
+                    if cwd and cwd.is_absolute():
+                        entry.work_dir = cwd
+                    return sid
+                break
+        return None
     if not entry.can_resume:
         return None
     cache_key = (
@@ -992,6 +1020,8 @@ def _get_watcher_runtime_info(watcher_id: str, root_dir: Path) -> Tuple[Path, Op
     work_dir_str = str(cfg.get("workDir", "")).strip()
     work_dir = Path(work_dir_str) if work_dir_str else (Path.home() / "Desktop")
     cli_key = "agy" if watcher_id == "agy" else ("claude" if watcher_id == "claude-code" else "")
+    if watcher_id == "codex" and cfg.get("codex") != "auto":
+        cli_key = "codex"
     cli_path = str(cfg.get(cli_key, "")).strip() if cli_key else None
     return work_dir, cli_path
 
@@ -1692,6 +1722,8 @@ def build_codex_session_run(status: "eu.CodexStatus", label: str, now: datetime)
         watcher_label=label,
         req_filename="",
         title=title,
+        session_id=status.session_id,
+        work_dir=Path(status.session_cwd) if status.session_cwd else None,
         sender="codex",
         status="진행중",
         stage=f"Codex 세션 응답 중 · 경과 {_format_elapsed(start, now)}",

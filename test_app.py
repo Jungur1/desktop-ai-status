@@ -17,6 +17,25 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+class CodexResumeTests(unittest.TestCase):
+    def test_header(self):
+        import runpy
+        build = runpy.run_path(str(Path(__file__).with_name("viewer.pyw")))["build_resume_spec"]
+        sid = "01234567-89ab-7abc-8123-0123456789ab"
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "run-err.txt"
+            run = lp.RunEntry("codex", "Codex", "task.md", "task", "", "완료", "", "", None, err_file=path)
+            for header in ("user\nsession id: " + sid, "session id: " + sid + ";bad", "session id: " + sid):
+                path.write_text(f"workdir: {td}\n{header}\n", encoding="utf8")
+                run.session_id = lp.resolve_session_id(run)
+                cmd, env, cwd = build(run)
+                if header == "session id: " + sid:
+                    self.assertEqual((cmd, env["DAS_RESUME_MODE"], cwd), ("codex resume " + sid, "codex-resume", Path(td)))
+                else:
+                    self.assertFalse(run.can_resume)
+                    self.assertFalse(cmd)
+
+
 class LimitDisplayTests(unittest.TestCase):
     def test_default_limits(self):
         now = datetime.now()

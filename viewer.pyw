@@ -1203,11 +1203,15 @@ class EngineColumn(tk.Frame):
         self.popup.place(relwidth=1, relheight=1)
         self.popup.lift()
         self.popup.bind("<Button-1>", lambda event: self.popup.destroy())
+        # Let grid follow the card's requested height as Tk lays out its children.
+        self.popup.grid_rowconfigure(0, weight=1)
+        self.popup.grid_columnconfigure(0, weight=1)
         panel = tk.Frame(self.popup, bg=BTN_BG)
-        panel.place(relx=.5, rely=.5, anchor="center")
+        panel.grid(row=0, column=0, sticky="ew", pady=12)
+
         def fit(event):
-            panel.place_configure(width=min(620, max(1, event.width-24)),
-                                  height=min(panel.winfo_reqheight(), max(1, event.height-24)))
+            panel.grid_configure(padx=max(12, (event.width - 620) // 2))
+
         self.popup.bind("<Configure>", fit)
         bar = tk.Frame(panel, bg=BTN_BG)
         bar.pack(fill="x")

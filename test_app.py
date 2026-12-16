@@ -17,6 +17,26 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
+class LimitDisplayTests(unittest.TestCase):
+    def test_default_limits(self):
+        now = datetime.now()
+        for engine in ("agy", "claude-code", "qwen"):
+            with tempfile.TemporaryDirectory() as td:
+                root = Path(td)
+                def read():
+                    return eu.summarize_runs_usage(engine, [], now, root)
+                self.assertEqual(read().headline, "한도 정보 없음")
+                data = {"primary": dict(used_percent=84, window_minutes=300, resets_at=now.timestamp()+600)}
+                path = root / "rate_limits.json"
+                path.write_text(json.dumps(data), encoding="utf8")
+                self.assertEqual(read().headline, "한도 5시간 84%")
+                self.assertEqual(read().bar_percent, 84)
+                self.assertEqual(read().level, "warn")
+                data["primary"]["resets_at"] -= 1200
+                path.write_text(json.dumps(data), encoding="utf8")
+                self.assertIsNone(read().bar_percent)
+
+
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 

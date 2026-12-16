@@ -2237,7 +2237,7 @@ def collect_all(
             w_id = snap.watcher_id
             if w_id in usage_by_engine:
                 continue
-            run_usage = eu.summarize_runs_usage(w_id, runs_by_engine.get(w_id, []), now)
+            run_usage = eu.summarize_runs_usage(w_id, runs_by_engine.get(w_id, []), now, snap.root_dir)
             if w_id == "codex":
                 cs = codex_status if codex_status is not None else eu.read_codex_status(now)
                 done_n = int(run_usage.extra.get("done") or 0)

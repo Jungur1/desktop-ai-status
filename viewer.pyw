@@ -1121,7 +1121,7 @@ class EngineColumn(tk.Frame):
         self.usage_detail_lbl.pack(fill="x", pady=(0, 6))
         self.usage_bar.bind("<Configure>", lambda _e: self._draw_usage_bar())
         usage.bind("<Configure>", self._on_usage_resize)
-        self._usage_sig: Optional[Tuple[Any, ...]] = None
+        self._usage_sig: Optional[Tuple[Any, ...]] = ()
         self._usage_pct: Optional[float] = None
         self._usage_color = accent
 
@@ -1155,11 +1155,12 @@ class EngineColumn(tk.Frame):
     def _draw_usage_bar(self) -> None:
         c = self.usage_bar
         c.delete("all")
-        if self._usage_pct is None:
-            return
         w = max(1, c.winfo_width())
         h = int(c.cget("height"))
         c.create_rectangle(0, 0, w, h, fill="#243044", outline="")
+        if self._usage_pct is None:
+            c.create_line(0, h/2, w, h/2, fill=TEXT_DIM, dash=(3, 4))
+            return
         fill_w = int(w * max(0.0, min(100.0, self._usage_pct)) / 100.0)
         if fill_w > 0:
             c.create_rectangle(0, 0, fill_w, h, fill=self._usage_color, outline="")
@@ -1171,7 +1172,7 @@ class EngineColumn(tk.Frame):
         self._usage_sig = sig
         if usage is None:
             self.usage_lbl.config(fg=TEXT_DIM)
-            self.usage_lbl.set_text("사용량 정보 없음")
+            self.usage_lbl.set_text("한도 정보 없음")
             self.usage_detail_lbl.set_text("")
             self._usage_pct = None
         else:
@@ -1183,7 +1184,7 @@ class EngineColumn(tk.Frame):
             }.get(level, self.accent)
             self._usage_color = {"limit": ACCENT_RED, "warn": ACCENT_AMBER}.get(level, self.accent)
             self.usage_lbl.config(fg=fg)
-            self.usage_lbl.set_text(f"사용량 · {usage.headline}")
+            self.usage_lbl.set_text(usage.headline)
             self.usage_detail_lbl.set_text(usage.detail)
             self._usage_pct = usage.bar_percent
         # 막대 자리는 모든 열에 항상 두고, 사용률이 없으면 비워 둔다(열 머리글 높이 통일)

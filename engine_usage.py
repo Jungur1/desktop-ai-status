@@ -330,7 +330,16 @@ def summarize_codex(
     today_minutes: float = 0.0,
 ) -> EngineUsage:
     if not status.found:
-        return EngineUsage("codex", "사용량 기록 없음", "Codex 세션 기록(~/.codex/sessions)을 찾지 못함", level="idle")
+        return EngineUsage("codex", "한도 정보 없음", "Codex 세션 기록(~/.codex/sessions)을 찾지 못함", level="idle")
+    headline, bar, level, reset = _limit_display(status, now)
+    details = [reset] if reset else []
+    details.append(f"오늘 토큰 {format_tokens(status.today_tokens)} · 세션 {status.today_sessions}")
+    if today_done or today_minutes:
+        details.append(f"요청 {today_done}건 · {_format_minutes(today_minutes)}")
+    return EngineUsage("codex", headline, " · ".join(details), level, bar, {"plan": status.plan_type})
+
+
+def _limit_display(status: CodexStatus, now: datetime):
     parts: List[str] = []
     bar: Optional[float] = None
     level = "ok"
@@ -342,7 +351,7 @@ def summarize_codex(
         if bar is None or status.secondary.used_percent > bar:
             bar = status.secondary.used_percent
     headline = "한도 " + " · ".join(parts) if parts else "한도 정보 없음"
-    if status.limit_reached:
+    if status.limit_reached or bar == 100:
         level = "limit"
         headline = "⛔ 한도 도달 · " + headline
     elif bar is not None and bar >= 80:
@@ -353,19 +362,7 @@ def summarize_codex(
     for win in (status.primary, status.secondary):
         if win is not None and win.resets_at is not None:
             resets.append(f"{win.label} {_format_reset(win.resets_at, now)}")
-    if resets:
-        details.append("초기화 " + " / ".join(resets))
-    details.append(f"오늘 토큰 {format_tokens(status.today_tokens)} · 세션 {status.today_sessions}")
-    if today_done or today_minutes:
-        details.append(f"요청 {today_done}건 · {_format_minutes(today_minutes)}")
-    return EngineUsage(
-        "codex",
-        headline,
-        " · ".join(details),
-        level=level,
-        bar_percent=bar,
-        extra={"plan": status.plan_type},
-    )
+    return headline, bar, level, "초기화 " + " / ".join(resets) if resets else ""
 
 
 def _format_minutes(minutes: float) -> str:
@@ -375,7 +372,7 @@ def _format_minutes(minutes: float) -> str:
     return f"{m}분"
 
 
-def summarize_runs_usage(engine_id: str, runs: List[Any], now: datetime) -> EngineUsage:
+def summarize_runs_usage(engine_id: str, runs: List[Any], now: datetime, root: Optional[Path] = None) -> EngineUsage:
     """감시자 실행 기록 기반 사용량: 오늘 처리 건수·작업 시간·최근 한도 도달."""
     today = now.date()
     done = check = fail = 0
@@ -417,12 +414,37 @@ def summarize_runs_usage(engine_id: str, runs: List[Any], now: datetime) -> Engi
     level = "ok" if total else "idle"
     if limit_msg and limit_at is not None and (now - limit_at) <= timedelta(hours=5):
         level = "limit"
-        headline = "⛔ 최근 한도 도달 · " + headline
         detail = f"{limit_at.strftime('%H:%M')} {limit_msg}"
+    detail = f"{headline} · {detail}"
+    headline = "한도 정보 없음"
+    bar = None
+    if root is not None:
+        try:
+            with (root / "rate_limits.json").open(encoding="utf-8-sig") as f:
+                raw = json.loads(f.read(16384))
+            windows = []
+            for key in ("primary", "secondary"):
+                item = raw.get(key) if isinstance(raw, dict) else None
+                if not isinstance(item, dict) or not _epoch_to_local(item.get("resets_at")):
+                    continue
+                if not 0 <= float(item.get("used_percent")) <= 100:
+                    continue
+                win = _parse_limit_window(item)
+                if win and win.window_minutes > 0 and win.resets_at > now:
+                    windows.append(win)
+            if windows:
+                status = CodexStatus(found=True, primary=windows[0], secondary=windows[1] if len(windows)>1 else None)
+                headline, bar, level, reset = _limit_display(status, now)
+                detail = f"{reset} · {detail}"
+        except (OSError, ValueError, TypeError, OverflowError):
+            pass
+    if limit_at and timedelta(0) <= now - limit_at <= timedelta(hours=5) and bar is None:
+        headline, level = "⛔ 최근 한도 도달", "limit"
     return EngineUsage(
         engine_id,
         headline,
         detail,
+        bar_percent=bar,
         level=level,
         extra={"done": done, "check": check, "fail": fail, "minutes": round(minutes, 1)},
     )

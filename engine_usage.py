@@ -465,11 +465,76 @@ def summarize_runs_usage(engine_id: str, runs: List[Any], now: datetime, root: O
 # 두 엔진 모두 5분마다 백그라운드 스레드로 조회하고, 결과는 Codex와 같은 LimitWindow로 바꿔
 # _limit_display로 표시한다(헤드라인 "한도 5시간 N% · 주간 M%", 상세 "초기화 …").
 LIMIT_REFRESH_SEC = 300
-LIMIT_RETRY_SEC = 60  # 실패하면 1분 뒤 다시 시도
+LIMIT_RETRY_SEC = 60  # 실패하면 1분 뒤 다시 시도(연속 실패 시 두 배씩, 최대 LIMIT_RETRY_MAX_SEC)
+LIMIT_RETRY_MAX_SEC = 900
+LIMIT_STALE_SEC = 600  # 마지막 성공 조회가 이보다 오래되면 "N분 전 조회"를 붙인다.
 _limit_lock = threading.Lock()
 _limit_next: Dict[str, float] = {}
 _limit_rows: Dict[str, List[Tuple[float, int, Optional[float]]]] = {}  # (used%, window_min, resets_epoch)
 _limit_checked: Dict[str, datetime] = {}
+_limit_fail: Dict[str, int] = {}
+_limit_error: Dict[str, str] = {}
+_limit_cache_loaded = False
+
+
+class LimitFetchError(Exception):
+    """한도 조회 실패. retry_after(초)가 있으면 그만큼 기다린 뒤 다시 조회한다."""
+
+    def __init__(self, message: str, retry_after: Optional[float] = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def limit_cache_path() -> Path:
+    """마지막으로 성공한 한도 조회 결과를 앱 data 폴더에 남긴다(업데이트·재시작 직후에도 바로 표시)."""
+    return Path(__file__).resolve().parent / "data" / "limit_cache.json"
+
+
+def _load_limit_cache_locked() -> None:
+    global _limit_cache_loaded
+    if _limit_cache_loaded:
+        return
+    _limit_cache_loaded = True
+    try:
+        raw = json.loads(limit_cache_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(raw, dict):
+        return
+    for engine_id, item in raw.items():
+        if engine_id not in _LIMIT_FETCHERS or not isinstance(item, dict) or engine_id in _limit_rows:
+            continue
+        rows = []
+        for row in item.get("rows") or []:
+            try:
+                used, minutes, reset = row
+                rows.append((float(used), int(minutes), float(reset) if reset is not None else None))
+            except (TypeError, ValueError):
+                continue
+        try:
+            checked = datetime.fromisoformat(str(item.get("checked") or ""))
+        except ValueError:
+            continue
+        if rows:
+            _limit_rows[engine_id] = rows
+            _limit_checked[engine_id] = checked
+
+
+def _save_limit_cache_locked() -> None:
+    data = {
+        eid: {"rows": [list(r) for r in rows], "checked": _limit_checked[eid].isoformat(timespec="seconds")}
+        for eid, rows in _limit_rows.items()
+        if eid in _limit_checked
+    }
+    path = limit_cache_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
 
 _GEMINI_WINDOWS = {"five hour": ("5시간", 300), "weekly": ("주간", 10080)}
 
@@ -551,8 +616,11 @@ def _fetch_claude() -> List[Tuple[float, int, Optional[float]]]:
         oauth = json.load(f).get("claudeAiOauth") or {}
     token = str(oauth.get("accessToken") or "")
     expires = oauth.get("expiresAt")
-    if not token or (isinstance(expires, (int, float)) and expires / 1000 <= time.time()):
-        return []
+    if not token:
+        raise LimitFetchError("Claude Code 로그인 정보 없음")
+    if isinstance(expires, (int, float)) and expires / 1000 <= time.time():
+        # 토큰은 Claude Code가 다음 실행 때 갱신한다. 그때까지는 마지막 값을 보여 주고 자주 다시 본다.
+        raise LimitFetchError("Claude 로그인 토큰 만료(Claude Code 실행 시 갱신)", retry_after=LIMIT_RETRY_SEC)
     req = urllib.request.Request(
         "https://api.anthropic.com/api/oauth/usage",
         headers={
@@ -562,24 +630,54 @@ def _fetch_claude() -> List[Tuple[float, int, Optional[float]]]:
             "User-Agent": "desktop-ai-status",
         },
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return parse_claude_usage(json.loads(resp.read(1_000_000).decode("utf-8")))
+    import urllib.error
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return parse_claude_usage(json.loads(resp.read(1_000_000).decode("utf-8")))
+    except urllib.error.HTTPError as err:
+        # 이 API는 같은 계정의 Claude Code 세션들과 호출 한도를 같이 써서 429가 자주 난다.
+        try:
+            retry_after = float(err.headers.get("retry-after") or 0) or None
+        except (TypeError, ValueError):
+            retry_after = None
+        reason = {429: "조회 제한(429)", 401: "로그인 만료(401)", 403: "권한 없음(403)"}.get(err.code, f"HTTP {err.code}")
+        raise LimitFetchError(reason, retry_after) from err
 
 
 _LIMIT_FETCHERS = {"agy": _fetch_agy, "claude-code": _fetch_claude}
 
 
+def _retry_delay(fails: int, retry_after: Optional[float]) -> float:
+    delay = min(LIMIT_RETRY_MAX_SEC, LIMIT_RETRY_SEC * (2 ** max(0, fails - 1)))
+    if retry_after:
+        delay = max(delay, min(float(retry_after) + 1, LIMIT_RETRY_MAX_SEC))
+    return delay
+
+
 def _refresh_limits(engine_id: str) -> None:
+    retry_after: Optional[float] = None
+    error = ""
     try:
         rows = _LIMIT_FETCHERS[engine_id]()
-    except Exception:  # 네트워크·인증·CLI 오류는 이전 값을 유지하고 1분 뒤 재시도
-        rows = None
+        if not rows:
+            error = "응답에 한도 없음"
+    except LimitFetchError as exc:  # 이전 값을 유지하고 잠시 뒤 재시도
+        rows, error, retry_after = None, str(exc), exc.retry_after
+    except Exception as exc:  # 네트워크·CLI 오류
+        rows, error = None, type(exc).__name__
     with _limit_lock:
         if rows:
             _limit_rows[engine_id] = rows
             _limit_checked[engine_id] = datetime.now()
+            _limit_fail[engine_id] = 0
+            _limit_error.pop(engine_id, None)
+            _save_limit_cache_locked()
         else:
-            _limit_next[engine_id] = min(_limit_next.get(engine_id, 0.0), time.monotonic() + LIMIT_RETRY_SEC)
+            fails = _limit_fail.get(engine_id, 0) + 1
+            _limit_fail[engine_id] = fails
+            _limit_error[engine_id] = error
+            _limit_next[engine_id] = time.monotonic() + _retry_delay(fails, retry_after)
 
 
 def apply_limit_rows(usage: EngineUsage, rows: List[Tuple[float, int, Optional[float]]], now: datetime) -> EngineUsage:
@@ -617,8 +715,31 @@ def with_live_limits(engine_id: str, usage: EngineUsage, now: datetime) -> Engin
         if time.monotonic() >= _limit_next.get(engine_id, 0.0):
             _limit_next[engine_id] = time.monotonic() + LIMIT_REFRESH_SEC
             threading.Thread(target=_refresh_limits, args=(engine_id,), daemon=True).start()
+        _load_limit_cache_locked()
         rows = list(_limit_rows.get(engine_id, []))
-    return apply_limit_rows(usage, rows, now) if rows else usage
+        checked = _limit_checked.get(engine_id)
+        error = _limit_error.get(engine_id, "")
+    if not rows:
+        if error and engine_id == "claude-code" and usage.bar_percent is None:
+            usage.detail = _join_reset(f"한도 조회 실패: {error} · 곧 다시 시도", usage.detail)
+        return usage
+    usage = apply_limit_rows(usage, rows, now)
+    note = stale_note(checked, now)
+    if note:
+        first, sep, rest = usage.detail.partition("\n")
+        usage.detail = f"{first} · {note}{sep}{rest}" if first else note + sep + rest
+    return usage
+
+
+def stale_note(checked: Optional[datetime], now: datetime) -> str:
+    """마지막 성공 조회가 오래됐으면 '(N분 전 조회)'를 돌려준다."""
+    if checked is None:
+        return ""
+    age = (now - checked).total_seconds()
+    if age < LIMIT_STALE_SEC:
+        return ""
+    minutes = int(age // 60)
+    return f"{minutes // 60}시간 전 조회" if minutes >= 120 else f"{minutes}분 전 조회"
 
 
 def with_gemini(usage, now):

@@ -18,7 +18,7 @@
 - **Codex 열**: 전용 감시자(`~/inbox-watcher-codex`, Q1~Q3)의 로그(`logs/qN/runs.log`)를 큐별로 읽고, 로그에 없는 요청함 담당 기록(`담당: codex*` — Codex 앱에서 직접 처리한 건 등)과 Codex 세션 기록(`~/.codex/sessions`)도 해당 큐(요청은 담당 `codex-qN`, 세션은 작업 경로 `workspaceRoot/qN` 기준, 미확인 시 Q1) 카드에 붙여 보여 줍니다. `to: codex` 대기 건은 `큐:` 값(없으면 Q1)으로 나눠 대기열에 표시합니다.
 - **엔진별 사용량 줄**: 각 열 머리글 아래에 사용량을 표시합니다.
   - Codex: 세션 기록의 `rate_limits`에서 5시간·주간 한도 사용률(%)과 초기화 시각, 오늘 토큰·세션 수 (80% 이상 주황, 한도 도달 빨강)
-  - agy·claude-code: Codex와 같은 형식(`한도 5시간 N% · 주간 M%`, `초기화 …`, 80% 이상 주황·한도 도달 빨강)으로 표시합니다. 5분마다 백그라운드에서 agy는 `agy usage`의 Gemini 5시간·주간 잔여율을, claude-code는 Claude Code 로그인 정보(`~/.claude/.credentials.json`, 읽기만 함)로 `/usage`와 같은 Anthropic 사용량 API를 조회합니다. 조회 실패 시 1분 뒤 재시도하고, 그동안은 아래 대체 경로를 씁니다.
+  - agy·claude-code: Codex와 같은 형식(`한도 5시간 N% · 주간 M%`, `초기화 …`, 80% 이상 주황·한도 도달 빨강)으로 표시합니다. 5분마다 백그라운드에서 agy는 `agy usage`의 Gemini 5시간·주간 잔여율을, claude-code는 Claude Code 로그인 정보(`~/.claude/.credentials.json`, 읽기만 함)로 `/usage`와 같은 Anthropic 사용량 API를 조회합니다. 조회 실패 시 1분 뒤부터 두 배씩(최대 15분, 429면 Retry-After 이상) 기다려 재시도하고, 마지막 성공값을 `data/limit_cache.json`에 남겨 업데이트·재시작 직후에도 바로 표시합니다. 그 값이 10분 넘게 묵으면 초기화 줄 끝에 `N분 전 조회`를 붙이고, 성공값이 아예 없으면 `한도 조회 실패: <이유>`를 보여 주며 아래 대체 경로를 씁니다.
   - 대체 경로(qwen 포함): 감시자 루트의 `rate_limits.json`(예 `{"primary":{"used_percent":42,"window_minutes":300,"resets_at":1800000000}}`, secondary 동일)이 있으면 같은 형식으로 표시하고, 없으면 한도 정보 없음. 아래에는 오늘 처리 건수·작업 시간·완료/확인/실패, 최근 5시간 안 한도 도달 메시지
 - **예상 처리 시간·작업 시간 표시**: 완료 이력 평균을 바탕으로 진행 중 작업의 남은 시간과 대기열 순번별 예상 시작·완료 시각을 계산합니다.
 - **Codex 이어받기** — 큐 카드 또는 작업 이력에서 이어받기를 누르면 해당 실행의 세션 ID로 `codex resume`을 엽니다. 진행 중에는 충돌 경고를 확인하세요. ID가 없는 기록은 비활성화됩니다.

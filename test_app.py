@@ -92,6 +92,65 @@ import log_parser as lp  # noqa: E402
 import updater as upd  # noqa: E402
 
 
+
+class LiveLimitRetryTests(unittest.TestCase):
+    """claude-code 한도 조회: 429 백오프·캐시 복원·오래된 값 표시."""
+
+    def setUp(self):
+        from unittest import mock
+        self.td = tempfile.TemporaryDirectory()
+        self.cache = Path(self.td.name) / "limit_cache.json"
+        self.patches = [mock.patch.object(eu, "limit_cache_path", lambda: self.cache)]
+        for p in self.patches:
+            p.start()
+        for d in (eu._limit_rows, eu._limit_checked, eu._limit_next, eu._limit_fail, eu._limit_error):
+            d.clear()
+        eu._limit_cache_loaded = False
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        for d in (eu._limit_rows, eu._limit_checked, eu._limit_next, eu._limit_fail, eu._limit_error):
+            d.clear()
+        eu._limit_cache_loaded = False
+        self.td.cleanup()
+
+    def test_429_backoff_then_cache(self):
+        from unittest import mock
+        import time as _t
+
+        def rate_limited():
+            raise eu.LimitFetchError("조회 제한(429)", retry_after=200)
+
+        with mock.patch.dict(eu._LIMIT_FETCHERS, {"claude-code": rate_limited}):
+            eu._refresh_limits("claude-code")
+        wait = eu._limit_next["claude-code"] - _t.monotonic()
+        self.assertGreater(wait, 190)  # Retry-After를 지킨다
+        now = datetime.now()
+        u = eu.with_live_limits("claude-code", eu.summarize_runs_usage("claude-code", [], now), now)
+        self.assertIn("한도 조회 실패: 조회 제한(429)", u.detail)
+        self.assertEqual(eu._retry_delay(3, None), 240)
+        self.assertEqual(eu._retry_delay(10, None), eu.LIMIT_RETRY_MAX_SEC)
+
+        rows = [(23.0, 300, now.timestamp() + 3600), (88.0, 10080, now.timestamp() + 86400)]
+        with mock.patch.dict(eu._LIMIT_FETCHERS, {"claude-code": lambda: rows}):
+            eu._refresh_limits("claude-code")
+        self.assertTrue(self.cache.exists())
+        # 재시작(업데이트) 뒤: 메모리는 비었지만 캐시에서 바로 복원한다.
+        for d in (eu._limit_rows, eu._limit_checked, eu._limit_error):
+            d.clear()
+        eu._limit_cache_loaded = False
+        eu._limit_next["claude-code"] = _t.monotonic() + 999  # 조회 스레드 없이 확인
+        u = eu.with_live_limits("claude-code", eu.summarize_runs_usage("claude-code", [], now), now)
+        self.assertEqual(u.headline, "한도 5시간 23% · 주간 88%")
+        self.assertNotIn("전 조회", u.detail)
+        later = now + __import__("datetime").timedelta(minutes=30)
+        u = eu.with_live_limits("claude-code", eu.summarize_runs_usage("claude-code", [], later), later)
+        first, rest = u.detail.split("\n")
+        self.assertTrue(first.startswith("초기화 ") and first.endswith("30분 전 조회"), u.detail)
+        self.assertTrue(rest.startswith("오늘 0건"), u.detail)
+
+
 class TestAppConfig(unittest.TestCase):
     def test_uuid_and_path_validation(self) -> None:
         self.assertTrue(cfg_mod.is_valid_uuid("9af1aec9-702f-402d-9c00-f5b29ace2f93"))

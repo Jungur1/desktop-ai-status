@@ -176,6 +176,58 @@ class TestLogParserIncremental(unittest.TestCase):
     def setUp(self) -> None:
         lp.clear_caches()
 
+    def test_missing_end_uses_completed_file_until_end_arrives(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            req = "20261216-1754-user-codex-task.md"
+            (root / req).write_text(
+                "---\ntype: 요청\nstatus: 완료\n처리: 2026-12-16 18:13\nduration_min: 4\n---\n## 결과\n검증 완료\n",
+                encoding="utf-8",
+            )
+            (root / "watcher-q2.lock").touch()
+            log = root / "runs.log"
+            log.write_text(f"2026-12-16 18:09:24 [q2] START {req}\n", encoding="utf-8")
+            data = lp._scan_inbox_unified(root)
+
+            def read_run():
+                runs = lp._parse_single_runs_log("codex", "Codex", root, log, "q2",
+                                                 datetime(2026, 12, 16, 18, 20), root, None, None)
+                lp._reconcile_resolved_entries(runs, root, data)
+                self.assertEqual(len(runs), 1)
+                return runs[0]
+
+            for _ in range(2):
+                run = read_run()
+                self.assertEqual((run.status, run.duration_min, run.summary), ("완료", 4, "검증 완료"))
+                self.assertEqual(run.end_time, datetime(2026, 12, 16, 18, 13))
+                self.assertIsNone(run.exit_code)
+            with log.open("a", encoding="utf-8") as f:
+                f.write(f"2026-12-16 18:13:36 [q2] END {req} exit=0 4.2min status=완료\n")
+            run = read_run()
+            self.assertEqual((run.exit_code, run.duration_min), ("0", 4.2))
+
+    def test_reconcile_only_matching_current_request(self):
+        with tempfile.TemporaryDirectory() as td:
+            inbox = Path(td)
+            req = "20261216-1754-user-codex-task.md"
+            for local, logged, end, expected in [
+                ("실패", "확인필요", "18:13", "실패"),
+                ("처리중", "진행중", "18:13", "진행중"),
+                ("완료", "진행중", "18:08", "진행중"),
+                ("완료", "진행중", "18:09", "완료"),
+            ]:
+                with self.subTest(local=local, logged=logged, end=end):
+                    lp.clear_caches()
+                    (inbox / req).write_text(
+                        f"---\ntype: 요청\nstatus: {local}\ncompleted_at: 2026-12-16 {end}\n---\n", encoding="utf-8")
+                    data = lp._scan_inbox_unified(inbox, force=True)
+                    other = "20261216-1800-user-codex-task.md"
+                    runs = [lp.RunEntry("codex", "Codex", name, "task", "user", status, "", "",
+                                        datetime(2026, 12, 16, 18, 9, 24))
+                            for name, status in [(req, logged), (other, "진행중")]]
+                    lp._reconcile_resolved_entries(runs, inbox, data)
+                    self.assertEqual([r.status for r in runs], [expected, "진행중"])
+
     def test_incremental_runs_log_append_and_truncate(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             base = Path(td)

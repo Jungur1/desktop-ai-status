@@ -1477,6 +1477,7 @@ def _scan_inbox_unified(inbox_dir: Path, force: bool = False) -> Dict[str, Any]:
     ):
         return cached_dir["data"]
 
+    local_completions = {}
     file_status: Dict[str, Tuple[str, str, Optional[datetime]]] = {}
     completed_by_ref: Dict[str, Tuple[str, str, Optional[datetime]]] = {}
     completed_by_slug: Dict[str, Tuple[str, str, Optional[datetime]]] = {}
@@ -1545,6 +1546,7 @@ def _scan_inbox_unified(inbox_dir: Path, force: bool = False) -> Dict[str, Any]:
         if st_val in ("처리중", "완료", "확인필요", "실패"):
             owned_candidates.append((name, mtime, fm, md_title))
         if st_val == "완료":
+            local_completions[name] = (fm, mtime)
             rec = (name, title, created_dt)
             for ref_name in refs:
                 prev = completed_by_ref.get(ref_name)
@@ -1559,6 +1561,7 @@ def _scan_inbox_unified(inbox_dir: Path, force: bool = False) -> Dict[str, Any]:
     data = {
         "ok": found_any,
         "file_status": file_status,
+        "local_completions": local_completions,
         "completed_by_ref": completed_by_ref,
         "completed_by_slug": completed_by_slug,
         "pending_candidates": pending_candidates,
@@ -1600,6 +1603,15 @@ def _is_owned_by(fm: Dict[str, str], engine_id: str) -> bool:
     return to_val == eid or bool(re.match(rf"^{re.escape(eid)}-[qQ]?\d+$", to_val))
 
 
+def _request_duration(fm: Dict[str, str], start: Optional[datetime], end: Optional[datetime]) -> Optional[float]:
+    minutes = re.match(r"^\s*(\d+(?:\.\d+)?)", _fm_value(fm, "duration_min", "소요"))
+    if minutes:
+        return float(minutes.group(1))
+    if start and end and end >= start:
+        return round((end - start).total_seconds() / 60.0, 1)
+    return None
+
+
 def build_inbox_owned_runs(
     inbox_data: Dict[str, Any],
     engine_id: str,
@@ -1633,14 +1645,7 @@ def build_inbox_owned_runs(
         if mq:
             q_tag = f"q{mq.group(1)}"
 
-        duration_min: Optional[float] = None
-        raw_dur = _fm_value(fm, "duration_min", "소요")
-        if raw_dur:
-            mnum = re.match(r"^\s*(\d+(?:\.\d+)?)", raw_dur)
-            if mnum:
-                duration_min = float(mnum.group(1))
-        if duration_min is None and start_dt and end_dt and end_dt >= start_dt:
-            duration_min = round((end_dt - start_dt).total_seconds() / 60.0, 1)
+        duration_min = _request_duration(fm, start_dt, end_dt)
 
         entry = RunEntry(
             watcher_id=engine_id,
@@ -1837,14 +1842,40 @@ def _reconcile_resolved_entries(
     completed_by_slug = inbox_data["completed_by_slug"]
 
     for entry in entries:
-        if entry.status not in ("실패", "확인필요") or not entry.req_filename:
+        if entry.status not in ("진행중", "실패", "확인필요") or not entry.req_filename:
             continue
 
         req_name = entry.req_filename
+        if entry.status == "진행중":
+            # 큐 잠금은 개별 실행의 생존 증거가 아니다. 이관·유사 제목만으로는 종료하지 않는다.
+            completion = inbox_data.get("local_completions", {}).get(req_name)
+            if completion is None:
+                continue
+            fm, mtime = completion
+            end = _parse_fm_dt(_fm_value(fm, "completed_at", "처리", "완료"))
+            start = entry.start_time
+            # 요청함 시각은 분 단위다. 재실행보다 오래된 완료 기록은 무시한다.
+            if start and (end or datetime.fromtimestamp(mtime)) < start.replace(second=0, microsecond=0):
+                continue
+            entry.status = "완료"
+            entry.end_time = max(start, end) if start and end else end
+            entry.duration_min = _request_duration(fm, start, entry.end_time)
+            entry.stage = "요청 파일 완료 (로그 종료 기록 없음)"
+            _, _, results = _get_request_meta(req_name, inbox_dir)
+            entry.detail_lines = results
+            entry.summary = results[0][:90] if results else "요청 파일에서 완료를 확인했습니다."
+            continue
+
         if req_name in file_status:
             fm_status, fm_title, _ = file_status[req_name]
             if fm_title and entry.title == _parse_filename_meta(req_name)[1]:
                 entry.title = fm_title
+
+            if fm_status == "실패" and entry.status == "확인필요":
+                entry.status = "실패"
+                entry.stage = "요청 파일에서 실패로 변경"
+                entry.summary = "현재 요청 상태는 실패입니다. 상세 로그는 최초 실행 기록입니다."
+                continue
 
             if fm_status == "완료":
                 orig_status = entry.status
@@ -2023,7 +2054,7 @@ def _build_snapshot(
         state_label = "처리중"
     elif pending_runs:
         state_label = "대기열"
-    elif latest_run and latest_run.status == "확인필요":
+    elif latest_run and latest_run.status in ("확인필요", "실패"):
         state_label = latest_run.status
     else:
         state_label = "대기"
